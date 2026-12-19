@@ -5,7 +5,7 @@ A native iOS putting simulator that uses the iPhone camera. It's built in phases
 | Phase | Goal | Status |
 | --- | --- | --- |
 | 0 | Dev environment: write on Windows, build on GitHub's cloud Mac, install over USB | In progress |
-| 1 | Putt counter: count putts as each ball leaves a start box | In progress |
+| 1 | Putt counter: count putts as each ball leaves a start box | v0.2 testing |
 | 2 | 240 fps capture, dropped-frame and thermal logging | Planned |
 | 3 | Ball speed and launch direction | Planned |
 | 4 | Putter tracking (markers) | Planned |
@@ -36,17 +36,21 @@ Each time there's a new build:
    - If asked, turn on Settings → Privacy & Security → **Developer Mode** and restart.
 4. Free signing expires after 7 days. Re-run Sideloadly with the same IPA and Apple ID to renew it. Don't delete the app first, or you'll lose its saved sessions.
 
-## Phase 1: using the putt counter
+## Phase 1: using the putt counter (v0.2)
 
-1. Mount the phone above the mat looking down, with nothing in the start box.
-2. Open the app and wait for **Place a ball in the box** (it learns the empty mat first).
-3. Drag the box over your ball position. Drag the yellow corner to resize it to about 2-3 ball widths.
-4. Set a ball down. After about 0.6 s you'll hear a tick and the box turns green (**Ready**).
-5. Putt. When the ball leaves the box, it counts +1 with a sound.
-6. If it miscounts, use **+ / −**. Those corrections are logged and shown in History as the detector's accuracy.
+1. Mount the phone looking down at the mat and keep it still. If the phone moves, the app shows **Hold the phone still**, pauses counting, and relearns the mat once it settles.
+2. Open the app with no ball in the box and wait for **Place a ball in the box**. While it learns, it settles exposure and then locks exposure, focus and white balance.
+3. Drag the box over your ball spot. Drag the yellow corner so the box is about 2-3 ball widths.
+4. Set a ball down. A **cyan circle** should appear on the ball. After about 0.5 s you'll hear a tick and the box turns green (**Ready**).
+5. Putt. The ball leaves, the box shows **Ball left…**, and 0.5 s later it counts +1 with a sound. If the putter just covered the ball, it goes back to Ready without counting.
+6. Use **+ / −** for any miscount. History shows the detector's hit rate from those corrections.
 
-Tips:
+### When it doesn't work
 
-- Lots of even light works best. Tap **Relearn mat** after changing the lights.
-- If it misses balls, lower **Sensitivity**. If it counts without a ball, raise it.
-- Known limits: picking up the ball by hand also counts, and a shiny putter top can fool it.
+- **No cyan circle on the ball:** lower **Ball brightness**. If the circle shows up on mat lines or the putter, raise it.
+- **Cyan circle appears somewhere other than the ball:** the box-to-camera mapping is off. Save a snapshot and share it.
+- **Lights changed:** tap **Relearn mat**.
+- **Snapshots:** tap the viewfinder button at the top. Files land in the Files app under On My iPhone > Putt Counter > snapshots: `frame.png` (whole view, box outlined), `box.png`, `box-mask.png` (what counted as bright) and `info.json` (all the numbers).
+- The details line "Vision saw X of Y" shows how many counted putts Apple's trajectory detector also saw. It doesn't affect counting yet.
+
+Known limits: picking the ball up by hand still counts. A white or chrome putter top can look like a ball.

@@ -1,6 +1,9 @@
 import SwiftUI
 
-/// The start box. Drag inside it to move it; drag the yellow corner to resize it.
+/// The start box and the detected-ball marker.
+/// Drag inside the box to move it; drag the yellow corner to resize it.
+/// The cyan circle shows where the detector thinks the ball is. If it doesn't sit on the
+/// real ball, the detector is looking in the wrong place.
 struct ZoneOverlay: View {
     @ObservedObject var viewModel: CounterViewModel
     @State private var dragStart: CGRect?
@@ -26,6 +29,14 @@ struct ZoneOverlay: View {
                         }
                 )
                 .position(x: r.midX, y: r.midY)
+
+            if let ball = viewModel.ballRect {
+                Circle()
+                    .stroke(Color.cyan, lineWidth: 3)
+                    .frame(width: max(ball.width, ball.height) + 8, height: max(ball.width, ball.height) + 8)
+                    .position(x: ball.midX, y: ball.midY)
+                    .allowsHitTesting(false)
+            }
 
             Circle()
                 .fill(Color.yellow)
@@ -57,6 +68,8 @@ func color(for state: DetectorState) -> Color {
     case .empty: return .white
     case .settling: return .yellow
     case .ready: return .green
-    case .cooldown: return .blue
+    case .confirming: return .mint
+    case .counted: return .blue
+    case .cameraMoving: return .red
     }
 }

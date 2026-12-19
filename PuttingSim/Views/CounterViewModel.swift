@@ -4,14 +4,19 @@ import SwiftUI
 import UIKit
 
 final class CounterViewModel: ObservableObject {
-    /// Start zone in the preview view's coordinates (points).
+    /// Start box in the preview view's coordinates (points).
     @Published var zoneRect: CGRect = .zero
+    /// Where the detector thinks the ball is, in the same coordinates. Nil when no ball is seen.
+    @Published var ballRect: CGRect?
     @Published var stats = DetectorStats()
-    @Published var sensitivity: Double = 0.06 {
-        didSet { camera.setSensitivity(sensitivity) }
+    @Published var brightnessDelta: Double = 50 {
+        didSet { camera.setBrightnessDelta(Int(brightnessDelta)) }
     }
     @Published var cameraError: String?
+    @Published var toast: String?
     @Published var soundOn = true
+    @Published var trajectoryConfirmed = 0
+    @Published var autoCountsThisRun = 0
 
     let camera = CameraController()
     weak var previewLayer: AVCaptureVideoPreviewLayer?
@@ -30,9 +35,12 @@ final class CounterViewModel: ObservableObject {
                           y: viewSize.height * 0.42 - side / 2,
                           width: side, height: side)
 
-        camera.onPutt = { [weak self] in self?.handlePutt() }
+        camera.onPutt = { [weak self] trajectorySeen in self?.handlePutt(trajectorySeen: trajectorySeen) }
         camera.onBallReady = { [weak self] in self?.handleBallReady() }
-        camera.onStats = { [weak self] stats in self?.stats = stats }
+        camera.onStats = { [weak self] stats in self?.update(stats) }
+        camera.onSnapshot = { [weak self] name in
+            self?.showToast(name.map { "Saved snapshot \($0) to Files" } ?? "Snapshot failed")
+        }
 
         UIApplication.shared.isIdleTimerDisabled = true
 
@@ -59,18 +67,27 @@ final class CounterViewModel: ObservableObject {
     /// Send the on-screen box to the detector in camera-buffer coordinates.
     func pushZone() {
         guard let layer = previewLayer, zoneRect.width > 0 else { return }
-        let normalized = layer.metadataOutputRectConverted(fromLayerRect: zoneRect)
-        camera.setZone(normalized)
+        camera.setZone(layer.metadataOutputRectConverted(fromLayerRect: zoneRect))
     }
 
     func relearnMat() { camera.relearnMat() }
-
+    func saveSnapshot() { camera.requestSnapshot() }
     func addManual() { store?.addPutt(auto: false) }
-
     func removeManual() { store?.removePutt() }
 
-    private func handlePutt() {
+    private func update(_ s: DetectorStats) {
+        stats = s
+        if let b = s.blob, let layer = previewLayer {
+            ballRect = layer.layerRectConverted(fromMetadataOutputRect: b.rect)
+        } else {
+            ballRect = nil
+        }
+    }
+
+    private func handlePutt(trajectorySeen: Bool) {
         store?.addPutt(auto: true)
+        autoCountsThisRun += 1
+        if trajectorySeen { trajectoryConfirmed += 1 }
         successHaptic.notificationOccurred(.success)
         if soundOn { AudioServicesPlaySystemSound(1057) }
     }
@@ -78,5 +95,12 @@ final class CounterViewModel: ObservableObject {
     private func handleBallReady() {
         lightHaptic.impactOccurred()
         if soundOn { AudioServicesPlaySystemSound(1104) }
+    }
+
+    private func showToast(_ text: String) {
+        toast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.toast == text { self?.toast = nil }
+        }
     }
 }

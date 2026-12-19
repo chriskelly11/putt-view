@@ -22,6 +22,12 @@ struct CounterView: View {
 
             VStack(spacing: 12) {
                 topBar
+                if let toast = viewModel.toast {
+                    Text(toast)
+                        .font(.footnote)
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
                 Spacer()
                 bottomPanel
             }
@@ -48,6 +54,11 @@ struct CounterView: View {
                 .background(color(for: viewModel.stats.state).opacity(0.85), in: Capsule())
                 .foregroundStyle(.black)
             Spacer()
+            Button { viewModel.saveSnapshot() } label: {
+                Image(systemName: "camera.viewfinder").font(.title2)
+            }
+            .padding(10)
+            .background(.ultraThinMaterial, in: Circle())
             Button { showHistory = true } label: {
                 Image(systemName: "clock.arrow.circlepath").font(.title2)
             }
@@ -93,18 +104,33 @@ struct CounterView: View {
     }
 
     private var diagnostics: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let s = viewModel.stats
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(String(format: "Zone change %.1f%%", viewModel.stats.changedFraction * 100))
+                Text("Mat \(s.background) · cutoff \(s.threshold) · regions \(s.brightRegions)")
                 Spacer()
-                Text(String(format: "%.0f fps", viewModel.stats.fps))
+                Text(String(format: "%.0f fps", s.fps))
             }
             .font(.caption.monospacedDigit())
 
+            Group {
+                if let b = s.blob {
+                    Text(String(format: "Ball: size %.1f%% · round %.2f · shape %.2f", b.areaFraction * 100, b.fill, b.aspect))
+                } else {
+                    Text("Ball: none")
+                }
+            }
+            .font(.caption.monospacedDigit())
+
+            Text(String(format: "View change %.0f%% · last trajectory: %@ · Vision saw %d of %d",
+                        s.sceneChange * 100, s.lastTrajectory,
+                        viewModel.trajectoryConfirmed, viewModel.autoCountsThisRun))
+                .font(.caption.monospacedDigit())
+
             HStack {
-                Text("Sensitivity").font(.caption)
-                Slider(value: $viewModel.sensitivity, in: 0.02...0.30)
-                Text(String(format: "%.0f%%", viewModel.sensitivity * 100))
+                Text("Ball brightness").font(.caption)
+                Slider(value: $viewModel.brightnessDelta, in: 15...120, step: 1)
+                Text("+\(Int(viewModel.brightnessDelta))")
                     .font(.caption.monospacedDigit())
                     .frame(width: 40)
             }
