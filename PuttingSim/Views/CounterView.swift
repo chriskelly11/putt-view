@@ -73,6 +73,33 @@ struct CounterView: View {
                         .accessibilityLabel("Last putt: \(card)")
                 }
 
+                // Needs review: stays until answered, so there is time to put the putter down.
+                if let r = viewModel.pendingReview {
+                    VStack(spacing: 8) {
+                        Text("Needs review #\(r.id): \(CounterViewModel.reasonText(r)). Was it a putt?")
+                            .font(.footnote.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 10) {
+                            Button { viewModel.acceptPendingReview() } label: {
+                                Text("Count it").frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            Button { viewModel.dismissPendingReview() } label: {
+                                Text("Not a putt").frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .font(.body.weight(.semibold))
+                    }
+                    .padding(12)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(.orange, lineWidth: 2))
+                    .frame(maxWidth: min(geo.size.width - 24, 380))
+                    .position(x: plan.controlBar.midX, y: plan.controlBar.minY - 70)
+                }
+
                 // Offer to set the aim from the last putts (aim = any).
                 if viewModel.aimSuggestion != nil {
                     VStack(spacing: 8) {
@@ -93,7 +120,8 @@ struct CounterView: View {
                     .padding(12)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                     .frame(maxWidth: min(geo.size.width - 24, 380))
-                    .position(x: plan.controlBar.midX, y: plan.controlBar.minY - 70)
+                    .position(x: plan.controlBar.midX,
+                              y: plan.controlBar.minY - (viewModel.pendingReview == nil ? 70 : 190))
                 }
 
                 if let error = viewModel.cameraError {

@@ -99,6 +99,9 @@ final class CounterViewModel: ObservableObject {
     @Published private(set) var resultCard: String?
     private var cardAttempt: AttemptRecord?
     private var cardTitle = ""
+    /// The latest needs-review attempt, kept on screen until the user decides (it never expires,
+    /// so there is time to put the putter down). Older ones stay in More → Review attempts.
+    @Published private(set) var pendingReview: AttemptRecord?
     /// Follow-throughs this session, for the export (memory only, capped).
     private(set) var followThroughs: [FollowThroughRecord] = []
     /// Largest square corner difference between the pure mapping and the preview layer.
@@ -412,7 +415,21 @@ final class CounterViewModel: ObservableObject {
         let id = attemptID ?? (reason.hasPrefix("Needs-review") ? lastNeedsReviewID : nil)
         store?.addManual(reason: reason, attemptID: id)
         if id != nil, id == lastNeedsReviewID { lastNeedsReviewID = nil }
+        if id != nil, id == pendingReview?.id { pendingReview = nil }
         countChanged(by: 1)
+    }
+
+    /// "Count it" on the needs-review card: adds the putt through the correction log.
+    func acceptPendingReview() {
+        guard let a = pendingReview else { return }
+        pendingReview = nil
+        addManual(reason: "Needs-review attempt was a putt", attemptID: a.id)
+        showToast("Attempt #\(a.id) counted")
+    }
+
+    /// "Not a putt": it was never counted, so the count is unchanged; the card just goes away.
+    func dismissPendingReview() {
+        pendingReview = nil
     }
 
     func removeManual(reason: String, attemptID: Int? = nil) {
@@ -429,6 +446,7 @@ final class CounterViewModel: ObservableObject {
         camera.setIntendedBlock(practicePlan.currentBlockName)
         startResearchIfEnabled()
         recentAttempts = []
+        pendingReview = nil
         followThroughs = []
         path = PathDisplay()
         pathPoints = []
@@ -533,7 +551,8 @@ final class CounterViewModel: ObservableObject {
                     needsReviewCount += 1
                     lastNeedsReviewID = a.id
                     flash = ("Needs review: \(Self.reasonText(a))", .orange, Date().addingTimeInterval(2.5))
-                    showToast("Attempt #\(a.id) needs review (\(Self.reasonText(a))): hold + if it was a putt")
+                    pendingReview = a
+                    coach.say("Needs review")
                     cardAttempt = a
                     cardTitle = "Review #\(a.id)"
                     resultCard = card(for: a, followThrough: nil)
