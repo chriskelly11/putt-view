@@ -116,8 +116,8 @@ Sample replay of `session_basic` from the Windows runner: attempt 1 → 2.0000 m
 **Evidence**
 | Kind | Result |
 | --- | --- |
-| CI `swift test` (PuttCore) | see the handoff for the run on the branch head. 16 new tests in `FieldFixTests`: square/marker/track/aim agreement at 0/90/180/270 × mirrored, a putt at every rotation and aim counting (30 and 120 fps), the same putt with the aim a quarter turn off → Needs review at ~90°, 75° and 100° off → Needs review with angle, 40° → counted, 170° → rejected, follow-through to rest / lost / next ball, path persistence and 5 s fade, rejected attempts not replacing the path, median aim with an outlier, nearest screen axis, quadratic fit, tracks.csv + preview record export through the verifier. All 53 earlier tests unchanged and passing. |
-| CI iPhone build | succeeded (unsigned IPA). |
+| CI `swift test` (PuttCore) | 69 tests, 0 failures, run 50923090326 on `46b2afe`. 16 new tests in `FieldFixTests`: square/marker/track/aim agreement at 0/90/180/270 × mirrored, a putt at every rotation and aim counting (30 and 120 fps), the same putt with the aim a quarter turn off → Needs review at ~90°, 75° and 100° off → Needs review with angle, 40° → counted, 170° → rejected, follow-through to rest / lost / next ball, path persistence and 5 s fade, rejected attempts not replacing the path, median aim with an outlier, nearest screen axis, quadratic fit, tracks.csv + preview record export through the verifier. All 53 earlier tests unchanged and passing. |
+| CI iPhone build | succeeded, run 50923090326, `PuttingSim-unsigned-ipa` 705,481 bytes. replay-cpp passed on Windows and Linux. |
 | Physical device | **Pending.** Nothing in v0.4 has run on a phone. |
 
 **Known risks**
