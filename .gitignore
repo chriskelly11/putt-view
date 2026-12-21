@@ -23,3 +23,5 @@ Package.resolved
 *.zip
 recordings/
 exports/
+replay/build/
+replay-out/

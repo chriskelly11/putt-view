@@ -1,0 +1,8 @@
+clip_id,attempt_id,kind,outcome,reason,intended_block,estimated_onset_s,first_motion_s,confirmation_s,decision_latency_s,count_corrections,desired_start_s,desired_end_s,available_start_s,available_end_s,segment_files,status,failure_reason,missing_pre_s,missing_post_s,impact_window_ok,impact_gaps,frames
+A1,1,confirmed,confirmed,forward,medium,10.000000,10.020000,10.150000,0.150000,,8.000000,12.000000,9.500000,10.500000,segments/seg-00001.mov,saved,,0.0000,0.0000,1,0,61
+A2,2,confirmed,confirmed,forward,slow,20.000000,20.020000,20.150000,0.150000,,18.000000,22.000000,19.500000,20.500000,segments/seg-00001.mov,saved,,0.0000,0.0000,1,0,61
+A3,3,confirmed,confirmed,forward,slow,30.000000,30.020000,30.150000,0.150000,,28.000000,32.000000,29.500000,30.500000,segments/seg-00001.mov,saved,,0.0000,0.0000,1,0,61
+A4,4,confirmed,confirmed,forward,firm,40.000000,40.020000,40.150000,0.150000,,38.000000,42.000000,39.750621,40.248091,segments/seg-00001.mov,saved,,0.0000,0.0000,1,0,61
+A5,5,confirmed,confirmed,forward,,50.000000,50.020000,50.150000,0.150000,,48.000000,52.000000,49.500000,50.500000,segments/seg-00001.mov,saved,,0.0000,0.0000,1,0,62
+A6,6,confirmed,confirmed,forward,,60.000000,60.020000,60.150000,0.150000,,58.000000,62.000000,59.500000,60.500000,segments/seg-00001.mov,saved,,0.0000,0.0000,1,0,61
+,7,confirmed,confirmed,forward,,70.000000,70.020000,70.150000,0.150000,,,,,,,no_clip,research recording off or not retained,,,,0,0

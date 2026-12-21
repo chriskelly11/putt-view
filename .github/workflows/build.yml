@@ -89,3 +89,52 @@ jobs:
           name: build-log
           path: build.log
           retention-days: 7
+
+  replay-cpp:
+    # Checkpoint C: portable C++17 coordinate-replay library + Windows CLI (no iOS dependency).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (CMake)
+        shell: bash
+        run: cmake -S replay -B replay/build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        shell: bash
+        run: cmake --build replay/build --config Release
+
+      - name: Test (CTest)
+        shell: bash
+        run: ctest --test-dir replay/build -C Release --output-on-failure 2>&1 | tee replay-ctest.log
+
+      - name: Replay the calibrated fixture (sample output)
+        shell: bash
+        run: |
+          exe=replay/build/putt-replay
+          [ -f replay/build/Release/putt-replay.exe ] && exe=replay/build/Release/putt-replay.exe
+          "$exe" replay/tests/fixtures/session_basic \
+            --calibration replay/tests/fixtures/session_basic/calibration.json \
+            --out replay-out --baseline replay/tests/fixtures/session_basic/expected_results.csv --fail-on-regression \
+            | tee replay-out.txt
+
+      - name: Export verifier self-test (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/Test-VerifyPuttSession.ps1
+
+      - name: Upload replay logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-${{ matrix.os }}
+          path: |
+            replay-ctest.log
+            replay-out.txt
+            replay-out/
+          retention-days: 14

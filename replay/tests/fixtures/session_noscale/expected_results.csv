@@ -1,0 +1,2 @@
+attempt_id,clip_id,status,rejection_reason,interval_speed_mps,direction_deg,valid_samples
+11,A11,diagnostic_only,,,0.000000,13

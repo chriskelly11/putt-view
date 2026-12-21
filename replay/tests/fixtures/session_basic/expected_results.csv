@@ -1,0 +1,8 @@
+attempt_id,clip_id,status,rejection_reason,interval_speed_mps,direction_deg,valid_samples
+1,A1,ok,,2.000004,0.000000,13
+2,A2,ok,,1.500008,4.999991,13
+3,A3,ok,,1.500008,-4.999991,13
+4,A4,ok,,1.999994,0.000000,25
+5,A5,ok,,2.000004,0.000000,13
+6,A6,rejected,too_few_samples,,,2
+7,,rejected,no_clip_frames,,,

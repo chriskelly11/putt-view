@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "timing": {
+    "units": "seconds",
+    "clock": "synthetic",
+    "ptsValueTimescale": "pts_s = pts_value / timescale"
+  },
+  "dataKind": "SYNTHETIC replay fixture: generated coordinates, no footage",
+  "counts": {
+    "ledgerCount": 1,
+    "auto": 1,
+    "manualAdds": 0,
+    "manualRemoves": 0,
+    "clips": {
+      "saved": 1
+    }
+  },
+  "segments": [
+    {
+      "id": 1,
+      "file": "segments/seg-00001.mov",
+      "firstPTS": 0,
+      "frames": 0,
+      "status": "finalized"
+    }
+  ],
+  "files": [],
+  "session": {
+    "sessionID": "session_noscale",
+    "appVersion": "fixture",
+    "deviceModelIdentifier": "synthetic",
+    "geometry": {
+      "targetDirectionBuffer": {
+        "x": 1,
+        "y": 0
+      },
+      "displayUnit": "centimeters",
+      "captureModeID": "1920x1080@60",
+      "zoomFactor": 1,
+      "framingConfirmed": true
+    },
+    "notes": {
+      "calibrationValid": "no"
+    }
+  }
+}

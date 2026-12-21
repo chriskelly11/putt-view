@@ -1,0 +1,2 @@
+clip_id,attempt_id,kind,outcome,reason,intended_block,estimated_onset_s,first_motion_s,confirmation_s,decision_latency_s,count_corrections,desired_start_s,desired_end_s,available_start_s,available_end_s,segment_files,status,failure_reason,missing_pre_s,missing_post_s,impact_window_ok,impact_gaps,frames
+A11,11,confirmed,confirmed,forward,,10.000000,10.020000,10.150000,0.150000,,8.000000,12.000000,9.500000,10.500000,segments/seg-00001.mov,saved,,0.0000,0.0000,1,0,61
