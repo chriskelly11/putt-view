@@ -96,15 +96,16 @@ The screen is the camera. The top edge shows the state (word + color), recording
 1. Mount the phone looking down at the mat and keep it still. If the phone moves, the app shows **Hold still**, pauses counting, and relearns the mat once it settles.
 2. Wait for **Searching** (it shows **Learning mat** first, then locks exposure, focus and white balance).
 3. Drag the square over your ball spot; drag the yellow handle to resize it to about 2–3 ball widths. The square can't be dragged under the bars.
-4. Optional: tap the **arrow** button to set the target direction (any → up → right → down → left). With a direction set, rolls the wrong way are rejected.
+4. Leave the **arrow** button on **any** (four-way arrows) to start. After 3 counted putts the app offers **"Use that as the aim?"**: **Use it** sets the aim to the median direction your putts rolled, **Flip** sets the opposite, **Not now** keeps "any". You can also tap the button to cycle any → up → right → down → left (→ learned). With an aim set, a roll more than 60° off it is **Needs review** with its angle (never counted, never silently dropped); a roll backwards is not counted. **More → Clear learned aim** removes a learned aim. The phone can be mounted either way round: the aim is converted with the same conversion as the square.
 5. Set a ball down. **Settling** → after about 0.7 s of stillness, a tick and **Ready** (green).
-6. Putt. **Tracking** follows the ball out of the square; once it has rolled about 1¼ ball widths forward on a steady path it counts (+1, **Counted**). Nudges, pickups, a hand or putter covering the ball, and practice strokes don't count. After a nudge it settles again where the ball stopped.
+6. Putt. **Tracking** follows the ball out of the square; once it has rolled about 1¼ ball widths forward on a steady path it counts (+1, **Counted**). Nudges, pickups, a hand or putter covering the ball, and practice strokes don't count; the status says why (**Not counted: ball adjusted**, **…hidden or picked up**, **…72° off aim**). After a nudge it settles again where the ball stopped.
+   After a count the ball is still followed until it stops or leaves the tracking area. Its path stays on screen (cyan; orange for needs review) with a start dot and an end arrow until the next ball is Ready, or fades out over 5 s. A card under the status bar shows **Putt N · direction vs aim (or vs the nearest screen direction when aim is any) · distance tracked in pixels and ≈ cm by ball size · speed: not calibrated**. Following the ball never changes the count.
 7. Use **+ / −** for any miscount. Long-press either for a reason (missed putt, adjustment counted, pickup counted, counted twice). Corrections are added to the log, never edited into it.
 8. **Needs review** means something left the address but the app couldn't be sure it was a putt. It is not counted; long-press **+** to add it if it was.
 
 **More** (…) holds Setup, Save recent attempt, Review attempts, End & export, History, Export event log, Snapshot, Relearn mat, Sound, Counting engine (v0.3 classifier or v0.2 fallback) and New session. **ⓘ** opens the details drawer (fps, detector numbers, last attempt, ball brightness slider). **Pause** stops counting without ending the session.
 
-**Export event log** writes `decisions.csv`, `attempts.csv`, `ledger.csv` and `meta.json` to Files > On My iPhone > Putt Counter > logs and opens the share sheet.
+**Export event log** writes `decisions.csv`, `attempts.csv`, `ledger.csv`, `tracks.csv` and `meta.json` to Files > On My iPhone > Putt Counter > logs and opens the share sheet.
 
 
 ### Research recording, setup and export (v0.3 B)

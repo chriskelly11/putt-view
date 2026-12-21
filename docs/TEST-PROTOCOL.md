@@ -20,7 +20,7 @@ Counted putts save their own clips. Misses don't unless you do this.
    - Measurements: type lens height, and the distances **visible behind** and **ahead of** the ball (lay a tape on the mat and read the screen edges), then **Mark measurements current**.
    - **Show tracking area**: on. Roll one slow and one firm putt; if the ball stays inside the dashed box the whole way, turn on **Rehearsal: whole roll stays in view**, then turn the guide off.
    - Practice: **Free** for blocks 1–2, **Guided** for block 3.
-5. Drag the square onto your ball spot, about 2–3 ball widths wide. Set the target **arrow** to the direction you'll putt.
+5. Drag the square onto your ball spot, about 2–3 ball widths wide. Leave the **arrow** on **any**. After 3 counted putts, tap **Use it** on the aim offer if the arrow it draws points the way your putts roll (**Flip** if it points back at you).
 6. Start a notes file for the day (template at the bottom).
 
 **Between blocks:** **More → End & export**. That finishes the clips, saves one ZIP and starts a fresh session. Wait for the "Exported …" message (a share sheet opens; you can close it) before starting the next block.

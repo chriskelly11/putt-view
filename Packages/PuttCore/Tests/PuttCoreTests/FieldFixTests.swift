@@ -221,23 +221,33 @@ final class FieldFixTests: XCTestCase {
 
         let engine = CountingEngine(mode: .classifier, target: nil)
         var path = PathDisplay()
-        var visibleAtEveryFrameAfterConfirm = true
+        var fullWhileFollowing = true      // opacity 1 from confirmation until the follow-through ends
+        var visibleUntilNextReady = true   // never cleared before the next ball arms
+        var grewAfterConfirm = false
         var confirmed = false
+        var followEnded = false
         var clearedOnReady = false
+        var pointsAtConfirm = 0
         for (i, f) in b.frames.enumerated() {
             let out = engine.process(f)
             path.apply(out.events, at: f.time)
             path.follow(engine.classifier.followTrack.map(\.center), attemptID: engine.classifier.followAttemptID)
             if out.events.contains(where: { if case .attemptClosed(let a) = $0 { return a.outcome == .confirmed } else { return false } }) {
                 confirmed = true
+                pointsAtConfirm = path.points.count
             }
-            if confirmed, i < restEnd, path.opacity(at: f.time) < 0.75 { visibleAtEveryFrameAfterConfirm = false }
-            if out.events.contains(where: { if case .ready = $0 { return true } else { return false } }), confirmed {
-                clearedOnReady = path.points.isEmpty
-            }
+            if out.events.contains(where: { if case .followThroughEnded = $0 { return true } else { return false } }) { followEnded = true }
+            let ready = out.events.contains(where: { if case .ready = $0 { return true } else { return false } })
+            if confirmed, !followEnded, path.opacity(at: f.time) != 1 { fullWhileFollowing = false }
+            if confirmed, !ready, i < restEnd, path.opacity(at: f.time) <= 0 { visibleUntilNextReady = false }
+            if confirmed, path.points.count > pointsAtConfirm + 10 { grewAfterConfirm = true }
+            if ready, confirmed { clearedOnReady = path.points.isEmpty }
         }
         XCTAssertTrue(confirmed)
-        XCTAssertTrue(visibleAtEveryFrameAfterConfirm)
+        XCTAssertTrue(followEnded)
+        XCTAssertTrue(fullWhileFollowing)
+        XCTAssertTrue(visibleUntilNextReady)
+        XCTAssertTrue(grewAfterConfirm)
         XCTAssertTrue(clearedOnReady)
     }
 

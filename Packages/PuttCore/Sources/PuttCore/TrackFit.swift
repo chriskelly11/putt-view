@@ -11,8 +11,8 @@ public enum TrackFit {
 
     /// Per-axis least squares in time: quadratic (constant deceleration) with ≥ 3 moving points,
     /// linear with 2. The fit uses the moving part only: points after the ball came to rest
-    /// (within `restDiameters` of the final position) are left out of the fit and get the
-    /// fitted rest position, so a stopped ball does not bend the curve back.
+    /// (within `restDiameters` of the final position) are left out of the fit and get the mean
+    /// observed rest position, so a stopped ball does not bend the curve back.
     public static func quadratic(_ track: [TrackPoint], diameter: Double, restDiameters: Double) -> Result {
         let pts = Array(track.dropFirst())
         guard pts.count >= 2, diameter > 0 else { return Result(points: [], rmsDiameters: nil) }
@@ -32,12 +32,13 @@ public enum TrackFit {
             return Result(points: [], rmsDiameters: nil)
         }
         func eval(_ c: [Double], _ t: Double) -> Double { c.enumerated().reduce(0) { $0 + $1.element * pow(t, Double($1.offset)) } }
-        let tRest = moving[moving.count - 1].time - t0
+        let rest = pts.dropFirst(restStart + 1)
+        let restMean = rest.isEmpty ? Vec2.zero
+            : rest.map(\.center).reduce(Vec2.zero, +) / Double(rest.count)
         var out: [TrackPoint] = []
         var sq = 0.0
         for (i, p) in pts.enumerated() {
-            let tt = i <= restStart ? p.time - t0 : tRest
-            let f = Vec2(eval(cx, tt), eval(cy, tt))
+            let f = i <= restStart ? Vec2(eval(cx, p.time - t0), eval(cy, p.time - t0)) : restMean
             out.append(TrackPoint(time: p.time, center: f, diameter: p.diameter))
             if i <= restStart { sq += p.center.distance(to: f) * p.center.distance(to: f) }
         }
