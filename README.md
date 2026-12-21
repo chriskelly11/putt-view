@@ -49,9 +49,19 @@ The screen is the camera. The top edge shows the state (word + color), recording
 7. Use **+ / −** for any miscount. Long-press either for a reason (missed putt, adjustment counted, pickup counted, counted twice). Corrections are added to the log, never edited into it.
 8. **Needs review** means something left the address but the app couldn't be sure it was a putt. It is not counted; long-press **+** to add it if it was.
 
-**More** (…) holds History, Export event log, Snapshot, Relearn mat, Sound, Counting engine (v0.3 classifier or v0.2 fallback) and New session. **ⓘ** opens the details drawer (fps, detector numbers, last attempt, ball brightness slider). **Pause** stops counting without ending the session.
+**More** (…) holds Setup, Save recent attempt, Review attempts, End & export, History, Export event log, Snapshot, Relearn mat, Sound, Counting engine (v0.3 classifier or v0.2 fallback) and New session. **ⓘ** opens the details drawer (fps, detector numbers, last attempt, ball brightness slider). **Pause** stops counting without ending the session.
 
 **Export event log** writes `decisions.csv`, `attempts.csv`, `ledger.csv` and `meta.json` to Files > On My iPhone > Putt Counter > logs and opens the share sheet.
+
+
+### Research recording, setup and export (v0.3 B)
+
+- **More → Setup:** pick a capture mode from the list this camera actually reports (unsupported modes are greyed out with the reason) and tap **Apply**; the selected and delivered fps are both shown and exported. Turn on **Record research clips** (off by default), optional diagnostic clips, **Spoken prompts**, measurements (inches or cm, with "Mark measurements current"), **Show tracking area** for a rehearsal roll, and **Guided** practice (10 slow / 10 medium / 10 firm).
+- With recording on, every counted or needs-review putt is saved automatically with about 2 s before and after, from the camera's original frames. The top bar shows **REC** health. "Saved" is said only after the clip is on disk. Counting never waits for recording; if storage runs low, recording stops and counting continues.
+- **More → Save recent attempt** keeps the last ~12 s by hand (works even when nothing counted).
+- **More → Review attempts:** swipe right "was a putt", left "not a putt" (both go through the correction log); long-press to change the block.
+- **More → End & export:** finishes clips and writes one ZIP to Files > On My iPhone > Putt Counter > exports, then opens the share sheet and starts a new session. On Windows, check it with:
+  `powershell -ExecutionPolicy Bypass -File tools\Verify-PuttSession.ps1 -Path <the .zip>` (add `-Decode` with ffmpeg installed), and replay it with `replay/` (see `replay/README.md`).
 
 ### When it doesn't work
 
@@ -66,4 +76,5 @@ Known limits: a hand roll that looks like a putt counts. A white or chrome putte
 ## Development
 
 - Counting logic lives in `Packages/PuttCore` (pure Swift, no UIKit/AVFoundation). CI runs `swift test` there on every build; the tests use synthetic traces only.
+- Windows replay (C++17, CMake/CTest, `putt-replay` CLI): `replay/README.md`; future Swift bridge: `docs/replay-bridge.md`.
 - Status, results and the next ticket: `docs/PUTTING-STATUS.md`.

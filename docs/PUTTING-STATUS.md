@@ -8,9 +8,9 @@ Read this first on resume, then only the relevant ticket in `docs/Putting-v0.3-C
 | --- | --- |
 | Branch | `feature/v0.3-research-alpha` (not merged; `main` untouched) |
 | Baseline / rollback | `261ee40` on `main` (v0.2) |
-| Checkpoint A | see "Checkpoint A" below for the tested SHA |
-| Checkpoint B | in progress |
-| Checkpoint C | not started |
+| Checkpoint A | tested SHA `3c4ed8f` (CI run 50717221047) |
+| Checkpoint B | tested SHA `62e0a64` (CI run 50719705102) |
+| Checkpoint C | tested SHA `444951b` (CI run 50721859621) |
 
 ## Checkpoint A: count bug fix + camera-first overlay
 
@@ -47,14 +47,76 @@ Covered synthetic scenarios: key sequence (place → Ready → nudge → Ready �
 - A ball-sized white putter head can still be mistaken for the ball.
 - Thresholds are provisional and tuned only on synthetic noise.
 
-## Data schema (checkpoint A event log, schemaVersion 1)
+## Checkpoint B: setup, automatic clips, hands-free session, Windows export
+
+**Tested SHA:** `62e0a64`. CI run 50719705102: `test-core` 53 tests, 0 failures; iPhone build succeeded; artifact `PuttingSim-unsigned-ipa` 641,706 bytes.
+
+**What changed**
+- **PV-035 Setup** (More → Setup). Capture modes come from the active camera's reported formats (`CaptureModeCatalog`: 1080p 30/60/120/240 and 4K 30/60/120, picking unbinned, then the lowest sufficient max fps, then the widest field of view). Unsupported modes are disabled with a reason; nothing changes until **Apply**; selected and delivered fps are both shown and exported. Also on the sheet: research recording toggle (off by default), diagnostic/rejected clips toggle, spoken prompts, measurements in inches or cm with "mark current" validity (any change to the square, mode, zoom or height invalidates it), a tracking-area guide for rehearsal and "framing confirmed", and free or guided practice (10 slow / 10 medium / 10 firm). No model-name conditionals; no assumed height, distance, zoom or target direction.
+- **PV-033 Automatic clips** (`ResearchRecorder` + PuttCore `ResearchCaptureModel`). Rolling 2 s AVAssetWriter segments of the original camera frames: H.264, or HEVC for 4K above 60 fps; 0.5 s keyframes; no frame reordering. The next writer is prepared off the frame queue, and frames are appended before any analysis. Each attempt pins history from its first motion. On close, a clip is a time range over the original segments plus a per-frame mapping, with no re-encode: pre-roll 2 s, post-roll 2 s, one clip per attempt ID. Completeness, missing pre/post, gaps and an impact-window check (±0.25 s around the estimated onset) are recorded. Clip JSON is written atomically; "Saved" is announced only after it is on disk. Pending clips become `incomplete` after a crash or restart (recovered on next launch), never deleted. A free-space check stops recording below 1 GB while counting continues. Rejected clips are kept only in diagnostic mode, under a 500 MB cap. "Save recent attempt" keeps the last 12 s.
+- **PV-034/038 Hands-free session and export.** Optional spoken prompts (Ready, Saved, block changes, failures). Guided blocks advance on count changes. Review sheet: "was a putt" / "not a putt" go through the ledger; block reclassification is logged separately. The app backgrounding interrupts recording and it resumes on return. **End & export** finishes clips and writes one ZIP via `NSFileCoordinator` to Files > Putt Counter > exports, then starts a new session. The ZIP holds `manifest.json` (written last), events.csv, frames.csv, references.csv, ledger.csv, decisions.csv, attempts.csv, reclassifications.csv, README.txt and the referenced `segments/*.mov`. Export failure keeps the session and clips.
+- **Windows check:** `tools/Verify-PuttSession.ps1` (PowerShell 5.1 and 7) checks files, the manifest inventory and sizes, unique IDs, frame counts, pts = value/timescale, increasing timestamps, clip ranges, missing segments and reference pairing, plus an optional `-Decode` via ffprobe. `tools/Test-VerifyPuttSession.ps1` is its self-test on a synthetic fixture.
+
+**Evidence**
+| Kind | Result |
+| --- | --- |
+| Local (Windows) | `tools/Test-VerifyPuttSession.ps1`: 9/9 cases pass (valid folder, valid ZIP; missing segment, timescale tamper, swapped frames, frame-count mismatch, duplicate clip, unknown reference, missing manifest all fail as expected). No Swift locally. |
+| CI `swift test` | 53 tests, 0 failures (run 50719705102), including 12 capture/export and 3 setup tests: pre/post windows at 30/60/120/240 fps, segment boundaries, drops/gaps, failed segment, interrupt/end, one clip per ID, rejected-clip cap, manual save, export round-trip through the verifier and its tamper cases. |
+| CI iPhone build | Succeeded, run 50719705102, `PuttingSim-unsigned-ipa` 641,706 bytes. |
+| Simulator | Not run. |
+| Physical device | **Pending**: nothing in B has run on a phone yet. AVAssetWriter segment rotation, mode switching, real frame drops, thermal behaviour and Files/ZIP export are all untested on hardware. |
+
+**Open device checks (Chris)**
+- Duo, then 17 Pro Max: smoke test three putts on each with research recording on, End & export, run the Windows verifier with `-Decode`, then open the first, middle and last clip before collecting more.
+- On the best stable mode: 20 consecutive hands-free putts; target 20 matched, playable, complete clips with real pre/post history and the club and ball visible. Verify "Save recent attempt" separately.
+- Record device, height, framing, selected vs delivered fps, failures and the Windows decode result.
+
+**Known risks**
+- 120/240 fps modes skip Vision and may raise the analysis stride. Watch "Stride" and "camera drops" in the drawer.
+- 4K above 60 fps relies on HEVC hardware encoding; untested on hardware.
+- Segment files are hard-linked into the export staging folder (same volume). The ZIP size grows with history; the cap/minimum-free rules only cover recording.
+
+## Checkpoint C: Windows replay foundation (PV-041)
+
+**Tested SHA:** `444951b`. CI run 50721859621 passed every job: `replay-cpp` on windows-latest (MSVC 19.52) and ubuntu-latest (GCC 15.2), CTest 6/6 on each with 0 compiler warnings (/W4 and -Wall -Wextra -Wpedantic). On the Windows runner the export verifier self-test also passed 9/9. The same run built the iPhone app and passed `test-core` 53/53.
+
+**What it is**
+- `replay/`: portable C++17 with no dependencies and no link to the iOS targets. `puttreplay_core` defines timestamped `Observation`s (integer PTS kept), a non-owning `FrameView` (stride, format, lifetime rule), `Calibration` (scale source, target axis, setup validity), quality flags and a typed `AttemptResult`. It does no file I/O and uses no platform APIs. `puttreplay_io` reads the B export schema (manifest/events/frames), writes results.csv/json and compares a baseline by attempt ID. `putt-replay` is the CLI.
+- It reports per attempt: interval speed (least squares over a 0.2 s window from the estimated onset), signed direction relative to the measured target axis, the fit window, valid samples, and the rejection reason or flags. Without a valid physical scale (measured `calibration.json` or the explicit, flagged `--scale ball-diameter`) the output is diagnostics only. The output labels this as coordinate replay that tests the math, not the detector, and says interval speed is not Mevo+ launch speed.
+- Checks: schema version, time units, pts vs value/timescale, duplicate attempt IDs, duplicate timestamps (dropped and flagged), non-monotonic timestamps (rejected), gaps and irregular timing, missing frames for clips.
+
+**Evidence**
+| Kind | Result |
+| --- | --- |
+| Local (Windows) | No CMake or compiler on this PC, so nothing built locally. Fixture generator `node replay/tests/fixtures/make_fixtures.mjs` ran locally and wrote the expected values with an independent JS implementation. |
+| CI CTest (Windows + Linux) | `unit_core`: straight 0.4 m over 0.2 s → 2.000000 m/s and 0° (1e-9); mirrored ±7° starts; reversed target axis; irregular timestamps (exact); invalid scale (0, −5, NaN) and no scale give diagnostics only; duplicate dropped; non-monotonic rejected; too few samples; no onset with first-motion fallback; stride frames vs real gaps; no target; ball-diameter estimate; FrameView stride. `unit_io`: JSON/CSV, fixture vs expected, output round trip, regression and lost-coverage detection, bad calibration files, duplicate attempt ID and unit mismatch, missing files. `e2e_basic_calibrated`: exported schema → results.csv/json → baseline compare, 0 regressions. `e2e_noscale_diagnostics_only`. `e2e_detects_regression` (must exit nonzero, does). `e2e_rejects_missing_folder`. |
+| Real sessions | None yet. All fixtures are synthetic coordinates (no footage). |
+
+Sample replay of `session_basic` from the Windows runner: attempt 1 → 2.0000 m/s +0.00°; 2/3 (mirrored) → 1.5000 m/s, +5.00° and −5.00°; 4 (jittered 120 fps) → 2.0000 flagged irregular_timing; 5 → duplicate dropped; 6 → rejected too_few_samples; 7 → rejected no_clip_frames.
+
+**Resume point / next for C:** replay a real B export once Chris has one (run the verifier first). Add a measured `calibration.json` (tape or a known mark on the mat) and keep each `results.csv` as the next baseline. The Swift bridge, buffer ownership and parity gate are in `docs/replay-bridge.md`; nothing is integrated into iOS.
+
+## Data schema
+**Checkpoint A event log (More → Export event log), schemaVersion 1**
 - `decisions.csv`: time_s (capture PTS), from, to, attempt_id, confidence, movement_diam, reason.
 - `attempts.csv`: attempt_id, outcome (confirmed/rejected/needsReview), reason, estimated_onset_s, first_motion_s, decision_s, decision_latency_s, forward/path diameters, straightness, observations, confidence, address px/diameter/noise/jitter.
 - `ledger.csv`: kind (auto/manualAdd/manualRemove), attempt_id (negative = v0.2 fallback), wall_time, estimated_onset_s, confirmation_s, reason.
 - `meta.json`: app version, counting mode, units, classifier config, target direction, device identifier, mapping check, fps, buffer size.
 
+**Checkpoint B session ZIP, schemaVersion 1** (see the README.txt inside each export)
+- `manifest.json`: session, build, device, classifier and capture config, actual camera mode (requested/delivered fps, codec, lens, zoom, exposure), geometry with calibration validity and target direction, thermal summary, notes (mapping check, stride, processing ms, drops, memory), segment list, file inventory. Timing: seconds of capture PTS.
+- `events.csv`: one row per clip, plus confirmed/needs-review attempts with no clip: IDs, kind, outcome, intended block, onset (an estimate), first motion, confirmation, latency, corrections, desired vs available range, segment files, status, failure reason, missing pre/post, impact_window_ok, gaps, frames.
+- `frames.csv`: every clip frame with pts_value/timescale, source index, segment file and frame index, gap and drops, analyzed flag, ball px and diameter, candidates.
+- `references.csv`: empty Mevo+/tape columns for later, paired by attempt_id (never by row order).
+
 ## Replay
-Checkpoint A has no replay command yet. The Windows replay CLI is checkpoint C.
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\Verify-PuttSession.ps1 -Path <PuttSession-….zip> -Decode
+```
+```powershell
+.\replay\build\Release\putt-replay.exe <extracted folder> --out <folder>\replay
+```
+Build and test commands: `replay/README.md`.
 
 ## Next ticket
-PV-035 / PV-033: checkpoint B research capture.
+Chris's physical tests (A, then B), then v0.4: compare modes and references on real sessions. PV-039 (markerless vs three markers) is deferred to the next research session.
