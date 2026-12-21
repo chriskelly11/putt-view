@@ -1,0 +1,565 @@
+import Foundation
+
+public enum ClassifierState: String, Codable, Sendable {
+    case search
+    case settling
+    case armed
+    case candidate
+    case waitReset
+    case paused
+
+    /// Short on-screen label (always shown with a color, never color alone).
+    public var displayLabel: String {
+        switch self {
+        case .search: return "Searching"
+        case .settling: return "Settling"
+        case .armed: return "Ready"
+        case .candidate: return "Tracking"
+        case .waitReset: return "Counted"
+        case .paused: return "Paused"
+        }
+    }
+}
+
+public enum AttemptOutcome: String, Codable, Sendable {
+    case confirmed
+    /// Not a stroke (adjustment, pickup, occlusion, camera motion...).
+    case rejected
+    /// Might have been a stroke: kept for review and manual correction, not counted.
+    case needsReview
+}
+
+public enum DecisionReason: String, Codable, Sendable {
+    case ballFound
+    case settleDrift
+    case settleLoss
+    case settled
+    case cameraMotion
+    case detectorUnavailable
+    case paused
+    case resumed
+    case reset
+    case motionStarted
+    case confirmed
+    case returnedToAddress
+    case adjustment
+    case sizeChange
+    case reversal
+    case wrongDirection
+    case offTarget
+    case erratic
+    case lostAtAddress
+    case lostEarly
+    case lostDuringTrack
+    case timeout
+    case resetComplete
+}
+
+/// The ball at rest, measured while settling.
+public struct Address: Codable, Equatable, Sendable {
+    public var center: Vec2
+    /// Median diameter in pixels: the unit for every classifier distance.
+    public var diameter: Double
+    /// RMS scatter of the center while settling, in diameters.
+    public var noiseDiameters: Double
+    /// Movement threshold at this address, in diameters.
+    public var jitterDiameters: Double
+    public var armedAt: Double
+}
+
+public struct TrackPoint: Codable, Equatable, Sendable {
+    public var time: Double
+    public var center: Vec2
+    public var diameter: Double
+}
+
+/// One arming cycle that left the address: confirmed, rejected or needing review.
+public struct AttemptRecord: Codable, Equatable, Sendable {
+    public var id: Int
+    public var outcome: AttemptOutcome
+    public var reason: DecisionReason
+    public var address: Address
+    /// Estimated motion onset (interpolated between the last at-address frame and the first
+    /// displaced frames). An estimate, not a measured contact time.
+    public var estimatedOnset: Double
+    /// Capture time of the first observation displaced from the address.
+    public var firstMotionTime: Double?
+    /// Capture time of the frame on which the decision was made.
+    public var decisionTime: Double
+    public var forwardDiameters: Double
+    public var pathDiameters: Double
+    public var straightness: Double
+    /// Real displaced observations used.
+    public var observations: Int
+    public var confidence: Double
+    /// Address point first, then each displaced observation.
+    public var track: [TrackPoint]
+
+    /// Decision latency: how long after estimated onset the decision was made.
+    public var decisionLatency: Double { decisionTime - estimatedOnset }
+}
+
+public enum ClassifierEvent: Equatable, Sendable {
+    /// Fresh stable address: the ball is armed.
+    case ready(Address)
+    /// Motion away from the address began; recording should pin history from here.
+    case attemptStarted(id: Int, firstMotionTime: Double)
+    /// The attempt ended. Only `.confirmed` outcomes change the count.
+    case attemptClosed(AttemptRecord)
+}
+
+/// Decides when a ball placed in the square was putted, from timestamped observations only.
+///
+/// search → settling → armed (Ready) → candidate (Tracking) → confirmed → waitReset → search.
+/// A nudge after Ready is only a candidate; it is confirmed when the ball has moved
+/// `confirmForwardDiameters` forward over at least `minTrackObservations` real, plausible,
+/// fairly straight observations. Loss, disappearance, leaving the square or a timeout never
+/// confirm on their own. A fresh stable address is required after every confirmation.
+///
+/// Not thread-safe: call from one queue (the camera frame queue in the app).
+public final class StrokeClassifier {
+    public private(set) var config: ClassifierConfig
+    /// Unit target direction in buffer pixels, or nil for "any direction".
+    public private(set) var target: Vec2?
+    public private(set) var state: ClassifierState = .search
+    public private(set) var stateSince: Double = 0
+    public private(set) var address: Address?
+    /// The ball the classifier is currently following (for the on-screen marker).
+    public private(set) var currentBall: BallCandidate?
+    /// The current candidate's track (address point first).
+    public private(set) var track: [TrackPoint] = []
+    public var nextAttemptID: Int
+    public let log: DecisionLog
+
+    private var settleSamples: [TrackPoint] = []
+    private var settleAnchor: Vec2 = .zero
+    private var settleStart: Double = 0
+    private var settleOutsideSquareAllowed = false
+    private var lastSeen: Double = 0
+    private var lastAddressTime: Double = 0
+    private var attemptID: Int?
+    private var firstMotionTime: Double?
+    private var maxForward: Double = 0
+    private var lastTime: Double = 0
+
+    public init(config: ClassifierConfig = ClassifierConfig(), target: Vec2? = nil,
+                nextAttemptID: Int = 1, logCapacity: Int = 2000) {
+        self.config = config
+        self.target = target?.normalized
+        self.nextAttemptID = nextAttemptID
+        self.log = DecisionLog(capacity: logCapacity)
+    }
+
+    // MARK: - Controls
+
+    /// Sets the target direction (buffer pixels; normalized here). nil = any direction.
+    /// Changing it mid-attempt does not affect a decision already made.
+    public func setTarget(_ t: Vec2?) {
+        target = t?.normalized
+    }
+
+    public func setConfig(_ c: ClassifierConfig) {
+        config = c
+    }
+
+    /// Pause counting. An attempt in progress is rejected (it never counts).
+    @discardableResult
+    public func setPaused(_ paused: Bool, at t: Double) -> [ClassifierEvent] {
+        var events: [ClassifierEvent] = []
+        if paused, state != .paused {
+            if state == .candidate { closeAttempt(.rejected, .paused, at: t, &events) }
+            transition(to: .paused, at: t, reason: .paused)
+            currentBall = nil
+        } else if !paused, state == .paused {
+            transition(to: .search, at: t, reason: .resumed)
+        }
+        return events
+    }
+
+    /// Forget the address (square moved, mat relearned). An attempt in progress is rejected.
+    @discardableResult
+    public func reset(at t: Double) -> [ClassifierEvent] {
+        var events: [ClassifierEvent] = []
+        if state == .candidate { closeAttempt(.rejected, .reset, at: t, &events) }
+        if state != .paused && state != .search { transition(to: .search, at: t, reason: .reset) }
+        address = nil
+        currentBall = nil
+        return events
+    }
+
+    // MARK: - Per frame
+
+    public func process(_ obs: FrameObservation) -> [ClassifierEvent] {
+        var events: [ClassifierEvent] = []
+        let t = obs.time
+        lastTime = t
+        if state == .paused { return events }
+
+        switch obs.status {
+        case .cameraMoving:
+            abort(reason: .cameraMotion, at: t, &events)
+            return events
+        case .unavailable:
+            abort(reason: .detectorUnavailable, at: t, &events)
+            return events
+        case .ok:
+            break
+        }
+
+        switch state {
+        case .search: stepSearch(obs, &events)
+        case .settling: stepSettling(obs, &events)
+        case .armed: stepArmed(obs, &events)
+        case .candidate: stepCandidate(obs, &events)
+        case .waitReset:
+            currentBall = nil
+            if t - stateSince >= config.resetMinimum {
+                transition(to: .search, at: t, reason: .resetComplete)
+            }
+        case .paused: break
+        }
+        return events
+    }
+
+    // MARK: - States
+
+    private func abort(reason: DecisionReason, at t: Double, _ events: inout [ClassifierEvent]) {
+        currentBall = nil
+        switch state {
+        case .candidate:
+            closeAttempt(.rejected, reason, at: t, &events)
+            transition(to: .search, at: t, reason: reason)
+        case .settling, .armed:
+            transition(to: .search, at: t, reason: reason)
+        case .search, .waitReset, .paused:
+            break // a count already made stands; nothing else to undo
+        }
+        address = nil
+    }
+
+    private func stepSearch(_ obs: FrameObservation, _ events: inout [ClassifierEvent]) {
+        let inSquare = obs.candidates.filter { obs.square.contains($0.center) }
+        guard let b = inSquare.max(by: { $0.diameter < $1.diameter }) else {
+            currentBall = nil
+            return
+        }
+        currentBall = b
+        beginSettling([TrackPoint(time: obs.time, center: b.center, diameter: b.diameter)],
+                      outsideAllowed: false, at: obs.time, reason: .ballFound)
+    }
+
+    private func beginSettling(_ points: [TrackPoint], outsideAllowed: Bool, at t: Double,
+                               reason: DecisionReason) {
+        settleSamples = points
+        settleAnchor = Vec2(median(points.map(\.center.x)), median(points.map(\.center.y)))
+        settleStart = points.first?.time ?? t
+        settleOutsideSquareAllowed = outsideAllowed
+        lastSeen = points.last?.time ?? t
+        address = nil
+        transition(to: .settling, at: t, reason: reason)
+    }
+
+    private func stepSettling(_ obs: FrameObservation, _ events: inout [ClassifierEvent]) {
+        let t = obs.time
+        let d = max(1, median(settleSamples.map(\.diameter)))
+        let nearest = obs.candidates
+            .filter { $0.center.distance(to: settleAnchor) <= 1.5 * d }
+            .min { $0.center.distance(to: settleAnchor) < $1.center.distance(to: settleAnchor) }
+
+        guard let b = nearest else {
+            currentBall = nil
+            if t - lastSeen > config.settleLossTolerance {
+                transition(to: .search, at: t, reason: .settleLoss)
+                stepSearch(obs, &events)
+            }
+            return
+        }
+        currentBall = b
+        let point = TrackPoint(time: t, center: b.center, diameter: b.diameter)
+        let drift = b.center.distance(to: settleAnchor) / d
+        let sizeOff = abs(b.diameter / d - 1) > config.diameterTolerance
+        if drift > config.settleDriftDiameters || sizeOff {
+            if obs.square.contains(b.center) || settleOutsideSquareAllowed {
+                beginSettling([point], outsideAllowed: settleOutsideSquareAllowed, at: t, reason: .settleDrift)
+            } else {
+                transition(to: .search, at: t, reason: .settleDrift)
+            }
+            return
+        }
+        settleSamples.append(point)
+        lastSeen = t
+        if t - settleStart >= config.settleDuration { arm(at: t, &events) }
+    }
+
+    private func arm(at t: Double, _ events: inout [ClassifierEvent]) {
+        let c = Vec2(median(settleSamples.map(\.center.x)), median(settleSamples.map(\.center.y)))
+        let d = max(1, median(settleSamples.map(\.diameter)))
+        let ms = settleSamples.map { $0.center.distance(to: c) * $0.center.distance(to: c) }
+        let noise = (ms.reduce(0, +) / Double(max(1, ms.count))).squareRoot() / d
+        let jitter = min(config.maxJitterDiameters, max(config.minJitterDiameters, config.noiseMultiplier * noise))
+        let a = Address(center: c, diameter: d, noiseDiameters: noise, jitterDiameters: jitter, armedAt: t)
+        address = a
+        lastSeen = t
+        lastAddressTime = t
+        transition(to: .armed, at: t, reason: .settled, confidence: 1 - min(1, noise / jitter))
+        events.append(.ready(a))
+    }
+
+    private func isSameSize(_ b: BallCandidate, _ a: Address) -> Bool {
+        abs(b.diameter / a.diameter - 1) <= config.diameterTolerance
+    }
+
+    private func stepArmed(_ obs: FrameObservation, _ events: inout [ClassifierEvent]) {
+        guard let a = address else { transition(to: .search, at: obs.time, reason: .reset); return }
+        let t = obs.time
+        let plausible = obs.candidates.filter { isSameSize($0, a) }
+        func dist(_ b: BallCandidate) -> Double { b.center.distance(to: a.center) / a.diameter }
+
+        // Ball still at the address (checked first, so a putter blob elsewhere cannot start an attempt).
+        if let atAddress = plausible.filter({ dist($0) <= a.jitterDiameters }).min(by: { dist($0) < dist($1) }) {
+            currentBall = atAddress
+            lastSeen = t
+            lastAddressTime = t
+            return
+        }
+        // Ball displaced from the address: a candidate, never an immediate count.
+        if let moved = plausible.filter({ dist($0) <= config.searchRadiusDiameters }).min(by: { dist($0) < dist($1) }) {
+            let id = nextAttemptID
+            nextAttemptID += 1
+            attemptID = id
+            firstMotionTime = t
+            maxForward = 0
+            track = [TrackPoint(time: lastAddressTime, center: a.center, diameter: a.diameter)]
+            transition(to: .candidate, at: t, reason: .motionStarted, attemptID: id, movement: dist(moved))
+            events.append(.attemptStarted(id: id, firstMotionTime: t))
+            addTrackPoint(moved, obs, &events)
+            return
+        }
+        currentBall = nil
+        if t - lastSeen > config.armedLossTimeout {
+            // Vanished without ever being seen moving: occlusion or pickup, not a stroke.
+            let id = nextAttemptID
+            nextAttemptID += 1
+            attemptID = id
+            firstMotionTime = nil
+            maxForward = 0
+            track = [TrackPoint(time: lastAddressTime, center: a.center, diameter: a.diameter)]
+            closeAttempt(.rejected, .lostAtAddress, at: t, &events)
+            transition(to: .search, at: t, reason: .lostAtAddress, attemptID: id)
+            address = nil
+        }
+    }
+
+    private func stepCandidate(_ obs: FrameObservation, _ events: inout [ClassifierEvent]) {
+        guard let a = address, let last = track.last else {
+            transition(to: .search, at: obs.time, reason: .reset)
+            return
+        }
+        let t = obs.time
+        let dt = max(0, t - last.time)
+        var velocity = Vec2.zero
+        if track.count >= 2 {
+            let prev = track[track.count - 2]
+            let pdt = last.time - prev.time
+            if pdt > 0 { velocity = (last.center - prev.center) / pdt }
+        }
+        let predicted = last.center + velocity * dt
+        let gate = 1.5 * a.diameter + 0.5 * velocity.length * dt
+        let maxStep = config.maxSpeedDiametersPerSecond * a.diameter * max(dt, 1.0 / 1000)
+
+        let nearest = obs.candidates
+            .filter { $0.center.distance(to: predicted) <= gate && $0.center.distance(to: last.center) <= maxStep }
+            .min { $0.center.distance(to: predicted) < $1.center.distance(to: predicted) }
+
+        if let b = nearest {
+            if b.center.distance(to: a.center) / a.diameter <= a.jitterDiameters && isSameSize(b, a) {
+                // Back at the address: the putter or a hand hid it, or it was rocked and settled back.
+                currentBall = b
+                closeAttempt(.rejected, .returnedToAddress, at: t, &events)
+                lastSeen = t
+                lastAddressTime = t
+                transition(to: .armed, at: t, reason: .returnedToAddress)
+                return
+            }
+            addTrackPoint(b, obs, &events)
+            if state != .candidate { return }
+        } else if let back = obs.candidates.filter({ isSameSize($0, a) })
+                    .first(where: { $0.center.distance(to: a.center) / a.diameter <= a.jitterDiameters }) {
+            // Track lost and the ball is at the address again (one-frame jump, putter blob, shadow).
+            currentBall = back
+            closeAttempt(.rejected, .returnedToAddress, at: t, &events)
+            lastSeen = t
+            lastAddressTime = t
+            transition(to: .armed, at: t, reason: .returnedToAddress)
+            return
+        } else {
+            currentBall = nil
+            if t - last.time > config.candidateLossTimeout {
+                let m = metrics(a)
+                if track.count - 1 >= 1 && m.forward >= 0.5 * config.confirmForwardDiameters {
+                    closeAttempt(.needsReview, .lostDuringTrack, at: t, &events)
+                    transition(to: .search, at: t, reason: .lostDuringTrack)
+                } else {
+                    closeAttempt(.rejected, .lostEarly, at: t, &events)
+                    transition(to: .search, at: t, reason: .lostEarly)
+                }
+                address = nil
+                return
+            }
+        }
+
+        if let first = firstMotionTime, t - first > config.candidateMaxDuration {
+            rejectAndResettle(.timeout, obs, &events)
+        }
+    }
+
+    private func addTrackPoint(_ b: BallCandidate, _ obs: FrameObservation, _ events: inout [ClassifierEvent]) {
+        guard let a = address else { return }
+        let t = obs.time
+        currentBall = b
+        lastSeen = t
+        if !isSameSize(b, a) {
+            track.append(TrackPoint(time: t, center: b.center, diameter: b.diameter))
+            rejectAndResettle(.sizeChange, obs, &events, resettle: false)
+            return
+        }
+        track.append(TrackPoint(time: t, center: b.center, diameter: b.diameter))
+        let m = metrics(a)
+        maxForward = max(maxForward, m.forward)
+        let displaced = track.count - 1
+        let confirmD = config.confirmForwardDiameters
+
+        if target != nil, m.net > 2 * a.jitterDiameters, m.forward < -0.5 * confirmD {
+            rejectAndResettle(.wrongDirection, obs, &events)
+            return
+        }
+        if maxForward - m.forward > max(a.jitterDiameters, 0.5), m.forward < confirmD {
+            rejectAndResettle(.reversal, obs, &events)
+            return
+        }
+        if m.forward >= confirmD {
+            if let angle = m.angleDegrees, angle > config.maxOffTargetDegrees {
+                rejectAndResettle(.offTarget, obs, &events)
+                return
+            }
+            if displaced >= config.minTrackObservations {
+                if m.straightness >= config.minStraightness {
+                    closeAttempt(.confirmed, .confirmed, at: t, &events)
+                    transition(to: .waitReset, at: t, reason: .confirmed, attemptID: nil)
+                    address = nil
+                } else {
+                    closeAttempt(.needsReview, .erratic, at: t, &events)
+                    transition(to: .search, at: t, reason: .erratic)
+                    address = nil
+                }
+                return
+            }
+        }
+
+        // Stopped short of confirmation: an adjustment. Re-settle where it stopped.
+        let recent = track.dropFirst().filter { t - $0.time <= config.stopWindow + 1e-6 }
+        if let oldest = recent.first, t - oldest.time >= config.stopWindow * 0.8, recent.count >= 2 {
+            let pts = Array(recent)
+            let c = Vec2(pts.map(\.center.x).reduce(0, +) / Double(pts.count),
+                         pts.map(\.center.y).reduce(0, +) / Double(pts.count))
+            let spread = pts.map { $0.center.distance(to: c) }.max() ?? 0
+            if spread / a.diameter <= a.jitterDiameters {
+                closeAttempt(.rejected, .adjustment, at: t, &events)
+                beginSettling(pts, outsideAllowed: true, at: t, reason: .adjustment)
+            }
+        }
+    }
+
+    /// Reject the attempt; if the ball is visible, settle wherever it is now.
+    private func rejectAndResettle(_ reason: DecisionReason, _ obs: FrameObservation,
+                                   _ events: inout [ClassifierEvent], resettle: Bool = true) {
+        let t = obs.time
+        closeAttempt(.rejected, reason, at: t, &events)
+        if resettle, let b = currentBall {
+            beginSettling([TrackPoint(time: t, center: b.center, diameter: b.diameter)],
+                          outsideAllowed: true, at: t, reason: reason)
+        } else {
+            transition(to: .search, at: t, reason: reason)
+            address = nil
+        }
+    }
+
+    // MARK: - Attempt bookkeeping
+
+    private struct Metrics {
+        var net: Double
+        var forward: Double
+        var path: Double
+        var straightness: Double
+        var angleDegrees: Double?
+    }
+
+    private func metrics(_ a: Address) -> Metrics {
+        guard let last = track.last else { return Metrics(net: 0, forward: 0, path: 0, straightness: 1) }
+        let netV = last.center - a.center
+        let net = netV.length / a.diameter
+        var path = 0.0
+        for i in 1..<max(1, track.count) {
+            path += track[i].center.distance(to: track[i - 1].center)
+        }
+        path /= a.diameter
+        let straight = path > 1e-9 ? min(1, net / path) : 1
+        var forward = net
+        var angle: Double?
+        if let tgt = target {
+            forward = netV.dot(tgt) / a.diameter
+            if let dir = netV.normalized {
+                angle = acos(max(-1, min(1, dir.dot(tgt)))) * 180 / Double.pi
+            }
+        }
+        return Metrics(net: net, forward: forward, path: path, straightness: straight, angleDegrees: angle)
+    }
+
+    /// Onset estimate: back-extrapolate the first displaced observations to zero displacement,
+    /// clamped between the last at-address frame and the first displaced frame.
+    private func estimateOnset(_ a: Address) -> Double {
+        guard track.count >= 2 else { return track.first?.time ?? lastTime }
+        let t0 = track[0].time
+        let p1 = track[1]
+        let d1 = p1.center.distance(to: a.center)
+        if track.count >= 3 {
+            let p2 = track[2]
+            let d2 = p2.center.distance(to: a.center)
+            let dt = p2.time - p1.time
+            if dt > 0, d2 > d1 {
+                let v = (d2 - d1) / dt
+                return min(p1.time, max(t0, p1.time - d1 / v))
+            }
+        }
+        return (t0 + p1.time) / 2
+    }
+
+    private func closeAttempt(_ outcome: AttemptOutcome, _ reason: DecisionReason, at t: Double,
+                              _ events: inout [ClassifierEvent]) {
+        guard let id = attemptID, let a = address else { return }
+        let m = metrics(a)
+        let obsCount = max(0, track.count - 1)
+        let sizeDev = track.dropFirst().map { abs($0.diameter / a.diameter - 1) }.max() ?? 0
+        var conf = min(1, Double(obsCount) / 4) * m.straightness
+        conf *= 1 - 0.5 * min(1, sizeDev / max(1e-6, config.diameterTolerance))
+        let record = AttemptRecord(id: id, outcome: outcome, reason: reason, address: a,
+                                   estimatedOnset: estimateOnset(a), firstMotionTime: firstMotionTime,
+                                   decisionTime: t, forwardDiameters: m.forward, pathDiameters: m.path,
+                                   straightness: m.straightness, observations: obsCount,
+                                   confidence: conf, track: track)
+        events.append(.attemptClosed(record))
+        log.append(DecisionRecord(time: t, from: state, to: state, attemptID: id, confidence: conf,
+                                  movementDiameters: m.forward, reason: reason))
+        attemptID = nil
+        firstMotionTime = nil
+        track = []
+    }
+
+    private func transition(to s: ClassifierState, at t: Double, reason: DecisionReason,
+                            attemptID id: Int? = nil, confidence: Double? = nil, movement: Double? = nil) {
+        log.append(DecisionRecord(time: t, from: state, to: s, attemptID: id ?? attemptID,
+                                  confidence: confidence, movementDiameters: movement, reason: reason))
+        state = s
+        stateSince = t
+    }
+}

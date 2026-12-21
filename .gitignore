@@ -11,3 +11,15 @@ build.log
 # OS / editor
 .DS_Store
 .vscode/
+
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Private recordings and exports never go in Git
+*.mov
+*.mp4
+*.zip
+recordings/
+exports/

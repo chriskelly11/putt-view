@@ -10,6 +10,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test-core:
+    # Pure-Swift counting logic (Packages/PuttCore). Synthetic traces only; see the test sources.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: swift test (PuttCore)
+        shell: bash
+        working-directory: Packages/PuttCore
+        run: swift test 2>&1 | tee "$GITHUB_WORKSPACE/puttcore-test.log"
+
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: puttcore-test-log
+          path: puttcore-test.log
+          retention-days: 14
+
   build:
     runs-on: macos-latest
     timeout-minutes: 30

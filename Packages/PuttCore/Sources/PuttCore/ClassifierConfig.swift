@@ -1,0 +1,45 @@
+import Foundation
+
+/// Every stroke-classifier threshold in one place. Distances are in ball diameters (measured at
+/// address), times in seconds of capture time. All values are logged with each session so a
+/// result can be traced to the thresholds that produced it.
+public struct ClassifierConfig: Codable, Equatable, Sendable {
+    /// Continuous stable visibility needed before Ready.
+    public var settleDuration = 0.7
+    /// Restart settling if the ball moves this far from where settling started.
+    /// Measured from a fixed anchor so a series of small steps cannot walk the address.
+    public var settleDriftDiameters = 0.35
+    /// A gap in visibility longer than this restarts settling.
+    public var settleLossTolerance = 0.12
+    /// Movement threshold at address is max(minJitterDiameters, noiseMultiplier * measured noise),
+    /// capped at maxJitterDiameters.
+    public var minJitterDiameters = 0.3
+    public var maxJitterDiameters = 0.6
+    public var noiseMultiplier = 4.0
+    /// Net forward displacement needed to confirm a stroke (provisional, tune on device).
+    public var confirmForwardDiameters = 1.25
+    /// Real displaced observations needed after motion onset before a stroke can be confirmed.
+    public var minTrackObservations = 2
+    /// Net displacement / total path length needed to confirm.
+    public var minStraightness = 0.7
+    /// With a target arrow set: largest angle between motion and target still counted.
+    public var maxOffTargetDegrees = 60.0
+    /// Faster apparent motion than this between two observations is treated as a detection jump.
+    public var maxSpeedDiametersPerSecond = 150.0
+    /// Relative diameter change tolerated for the same ball (bigger = lifted toward the camera).
+    public var diameterTolerance = 0.35
+    /// A candidate that stays within the jitter radius this long without confirming is an adjustment.
+    public var stopWindow = 0.3
+    /// A tracked candidate unseen this long ends the attempt (never counts on its own).
+    public var candidateLossTimeout = 0.4
+    /// A candidate that has not confirmed after this long is rejected.
+    public var candidateMaxDuration = 4.0
+    /// Ball unseen at address this long while Ready ends the arming cycle without a count.
+    public var armedLossTimeout = 1.0
+    /// Farthest the first displaced observation may be from the address.
+    public var searchRadiusDiameters = 4.0
+    /// After a confirmation, wait at least this long before looking for a fresh address.
+    public var resetMinimum = 0.8
+
+    public init() {}
+}
