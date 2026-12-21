@@ -78,8 +78,8 @@ final class ResearchRecorder {
             .appendingPathComponent(sessionID, isDirectory: true)
         model = ResearchCaptureModel(config: config)
         self.frameQueue = frameQueue
-        try? FileManager.default.createDirectory(at: segmentsDir, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: clipsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: sessionDir.appendingPathComponent("segments", isDirectory: true), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: sessionDir.appendingPathComponent("clips", isDirectory: true), withIntermediateDirectories: true)
         nextSegmentID = ResearchRecorder.recover(sessionDir: sessionDir) + 1
     }
 
