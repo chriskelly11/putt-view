@@ -1,6 +1,7 @@
 import Accelerate
 import AVFoundation
 import CoreGraphics
+import PuttCore
 import Vision
 
 enum CameraError: LocalizedError {
@@ -17,15 +18,42 @@ enum CameraError: LocalizedError {
     }
 }
 
-/// Owns the capture session and runs the detector on every frame.
-/// Phase 1 uses 1080p at the default 30 fps: plenty for counting, and cool-running.
+/// Telemetry for the overlay, throttled separately from capture (about 10 Hz).
+struct DetectorStats {
+    var phase: DetectorPhase = .learning
+    var classifierState: ClassifierState = .search
+    var legacyState: String = LegacyCounter.State.empty.rawValue
+    var mode: CountingMode = .classifier
+    var fps: Double = 0
+    var background: Int = 0
+    var threshold: Int = 0
+    var brightRegions: Int = 0
+    var candidateCount: Int = 0
+    var sceneChange: Double = 0
+    var lastTrajectory: String = "–"
+    /// The ball the classifier follows, buffer pixels.
+    var ball: BallCandidate?
+    var address: Address?
+    /// Current candidate track, buffer pixels.
+    var track: [Vec2] = []
+    var bufferSize = Vec2(0, 0)
+    var paused = false
+}
+
+/// What one frame decided, delivered on the main queue only when something happened.
+struct FrameDecisions {
+    var output: CountingEngine.Output
+    /// Vision's trajectory detector also saw the ball leave (logged only; never decides the count).
+    var trajectorySeen: Bool
+}
+
+/// Owns the capture session and runs detector → CountingEngine on every frame.
+/// Checkpoint A keeps v0.2's 1080p at the default 30 fps (known working mode).
 final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
 
     // Callbacks, always delivered on the main queue.
-    /// Bool: whether Vision's trajectory detector also saw the ball roll out.
-    var onPutt: ((Bool) -> Void)?
-    var onBallReady: (() -> Void)?
+    var onDecisions: ((FrameDecisions) -> Void)?
     var onStats: ((DetectorStats) -> Void)?
     var onSnapshot: ((String?) -> Void)?
 
@@ -33,6 +61,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private let frameQueue = DispatchQueue(label: "camera.frames", qos: .userInitiated)
     private let snapshotQueue = DispatchQueue(label: "camera.snapshot", qos: .utility)
     private let detector = BallDetector()
+    private let engine = CountingEngine()
     private let motion = MotionMonitor()
     private var device: AVCaptureDevice?
     private var configured = false
@@ -46,6 +75,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var trajectoryRequest: VNDetectTrajectoriesRequest?
     private var trajectorySeen = false
     private var lastTrajectoryText = "–"
+    private var bufferSize = Vec2(0, 0)
+    private var paused = false
 
     // MARK: - Setup
 
@@ -95,10 +126,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     // MARK: - Controls (safe from any thread)
 
-    /// Normalized rect in the buffer's native orientation, from
-    /// AVCaptureVideoPreviewLayer.metadataOutputRectConverted(fromLayerRect:).
+    /// Placement square, normalized buffer coordinates (native orientation, origin top-left).
     func setZone(_ rect: CGRect) {
-        frameQueue.async { self.zone = rect }
+        frameQueue.async {
+            if rect != self.zone { _ = self.engine.classifier.reset(at: self.lastFrameTime) }
+            self.zone = rect
+        }
     }
 
     func relearnMat() {
@@ -111,6 +144,35 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func requestSnapshot() {
         frameQueue.async { self.snapshotRequested = true }
+    }
+
+    /// Target direction in buffer pixels, or nil for any direction.
+    func setTarget(_ direction: Vec2?) {
+        frameQueue.async { self.engine.classifier.setTarget(direction) }
+    }
+
+    func setMode(_ mode: CountingMode) {
+        frameQueue.async { self.engine.mode = mode }
+    }
+
+    func setPaused(_ p: Bool) {
+        frameQueue.async {
+            self.paused = p
+            _ = self.engine.classifier.setPaused(p, at: self.lastFrameTime)
+        }
+    }
+
+    func setNextAttemptID(_ id: Int) {
+        frameQueue.async { self.engine.classifier.nextAttemptID = max(self.engine.classifier.nextAttemptID, id) }
+    }
+
+    /// Recent decision log + config, read on the frame queue, delivered on main.
+    func readLog(_ completion: @escaping ([DecisionRecord], ClassifierConfig, Vec2?, CountingMode) -> Void) {
+        frameQueue.async {
+            let c = self.engine.classifier
+            let r = (c.log.records, c.config, c.target, self.engine.mode)
+            DispatchQueue.main.async { completion(r.0, r.1, r.2, r.3) }
+        }
     }
 
     /// Locks exposure, white balance and focus once the mat is learned, so brightness
@@ -154,10 +216,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
         let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
         let luma = UnsafePointer(base.assumingMemoryBound(to: UInt8.self))
+        bufferSize = Vec2(Double(width), Double(height))
 
-        let event = detector.process(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow,
-                                     zone: zone, time: t,
-                                     secondsSinceBigMotion: motion.secondsSinceBigMotion())
+        let cs = engine.classifier.state
+        let baselineOK = cs == .search || cs == .settling || cs == .paused
+        let frame = detector.process(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow,
+                                     square: zone, time: t,
+                                     secondsSinceBigMotion: motion.secondsSinceBigMotion(),
+                                     allowBaselineUpdate: baselineOK)
 
         if snapshotRequested {
             snapshotRequested = false
@@ -165,11 +231,21 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
 
-        handle(event)
+        if let lock = frame.cameraLock {
+            if !lock { trajectoryRequest = nil }
+            setCameraLocked(lock)
+        }
+
+        let squarePx = Rect(x: Double(zone.minX) * Double(width), y: Double(zone.minY) * Double(height),
+                            width: Double(zone.width) * Double(width), height: Double(zone.height) * Double(height))
+        let obs = FrameObservation(time: t, status: frame.status, candidates: frame.candidates, square: squarePx)
+        let out = engine.process(obs)
+        handle(out)
 
         // Vision's trajectory detector needs consecutive frames, so run it the whole time a ball
-        // is armed. Its result is logged next to each count, not used to decide the count (yet).
-        if detector.state == .ready || detector.state == .confirming, let request = trajectoryRequest {
+        // is armed or tracked. Its result is logged next to each attempt, never used to count.
+        let s = engine.classifier.state
+        if s == .armed || s == .candidate, let request = trajectoryRequest {
             let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
             try? handler.perform([request])
         }
@@ -177,33 +253,39 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         updateFPS(t)
         if t - lastStatsTime > 0.1 {
             lastStatsTime = t
-            let stats = DetectorStats(state: detector.state, fps: fps,
+            let c = engine.classifier
+            let stats = DetectorStats(phase: detector.phase, classifierState: c.state,
+                                      legacyState: engine.legacy.state.rawValue, mode: engine.mode, fps: fps,
                                       background: detector.background, threshold: detector.threshold,
-                                      blob: detector.blob, brightRegions: detector.brightRegions,
-                                      sceneChange: detector.sceneChange, lastTrajectory: lastTrajectoryText)
+                                      brightRegions: detector.brightRegions, candidateCount: frame.candidates.count,
+                                      sceneChange: detector.sceneChange, lastTrajectory: lastTrajectoryText,
+                                      ball: c.currentBall, address: c.address, track: c.track.map(\.center),
+                                      bufferSize: bufferSize, paused: paused)
             DispatchQueue.main.async { self.onStats?(stats) }
         }
     }
 
-    private func handle(_ event: DetectorEvent) {
-        switch event {
-        case .ballReady:
-            trajectorySeen = false
-            trajectoryRequest = makeTrajectoryRequest()
-            DispatchQueue.main.async { self.onBallReady?() }
-        case .putt:
-            let seen = trajectorySeen
-            lastTrajectoryText = seen ? "seen" : "not seen"
-            trajectoryRequest = nil
-            DispatchQueue.main.async { self.onPutt?(seen) }
-        case .lockCamera:
-            setCameraLocked(true)
-        case .unlockCamera:
-            trajectoryRequest = nil
-            setCameraLocked(false)
-        case .none:
-            break
+    private func handle(_ out: CountingEngine.Output) {
+        for e in out.events {
+            switch e {
+            case .ready(let a):
+                detector.setExpectedBallDiameter(a.diameter)
+                trajectorySeen = false
+                trajectoryRequest = makeTrajectoryRequest(diameterPx: a.diameter)
+            case .attemptClosed(let a) where a.outcome == .confirmed:
+                lastTrajectoryText = trajectorySeen ? "seen" : "not seen"
+                trajectoryRequest = nil
+            default:
+                break
+            }
         }
+        if out.legacyReady, engine.mode == .legacy, trajectoryRequest == nil {
+            trajectorySeen = false
+            trajectoryRequest = makeTrajectoryRequest(diameterPx: nil)
+        }
+        guard !out.events.isEmpty || out.legacyPutt || out.legacyReady else { return }
+        let d = FrameDecisions(output: out, trajectorySeen: trajectorySeen)
+        DispatchQueue.main.async { self.onDecisions?(d) }
     }
 
     private func updateFPS(_ t: Double) {
@@ -216,12 +298,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     // MARK: - Vision trajectory check
 
-    private func makeTrajectoryRequest() -> VNDetectTrajectoriesRequest {
+    private func makeTrajectoryRequest(diameterPx: Double?) -> VNDetectTrajectoriesRequest {
         let request = VNDetectTrajectoriesRequest(frameAnalysisSpacing: .zero, trajectoryLength: 6) { [weak self] req, _ in
             self?.handleTrajectories(req)
         }
-        if let ball = detector.readyBallRect {
-            let radius = Float(max(ball.width, ball.height) / 2)
+        if let d = diameterPx, bufferSize.x > 0 {
+            let radius = Float(d / 2 / bufferSize.x)
             request.objectMinimumNormalizedRadius = max(0.002, radius * 0.5)
             request.objectMaximumNormalizedRadius = min(0.5, radius * 2.0)
         }
@@ -257,13 +339,22 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             _ = vImageScale_Planar8(&src, &dst, nil, vImage_Flags(kvImageNoFlags))
         }
         drawRect(zone, into: &frame, width: fw, height: fh, value: 255)
-        if let b = detector.blob { drawRect(b.rect, into: &frame, width: fw, height: fh, value: 0) }
+        drawRect(detector.roi, into: &frame, width: fw, height: fh, value: 160)
+        let ball = engine.classifier.currentBall
+        if let b = ball {
+            let r = CGRect(x: (b.center.x - b.diameter / 2) / Double(width), y: (b.center.y - b.diameter / 2) / Double(height),
+                           width: b.diameter / Double(width), height: b.diameter / Double(height))
+            drawRect(r, into: &frame, width: fw, height: fh, value: 0)
+        }
 
         let debug = detector.debugImages()
         var info: [String: Any] = [
-            "state": detector.state.rawValue,
+            "state": engine.classifier.state.rawValue,
+            "detectorPhase": detector.phase.rawValue,
+            "countingMode": engine.mode.rawValue,
             "frameSize": [width, height],
             "box": rectDict(zone),
+            "roi": rectDict(detector.roi),
             "background": detector.background,
             "threshold": detector.threshold,
             "brightnessDelta": detector.brightnessDelta,
@@ -272,9 +363,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             "fps": fps,
             "lastTrajectory": lastTrajectoryText
         ]
-        if let b = detector.blob {
-            info["ball"] = ["rect": rectDict(b.rect), "areaFraction": b.areaFraction,
-                            "fill": b.fill, "aspect": b.aspect]
+        if let b = ball {
+            info["ball"] = ["centerPx": [b.center.x, b.center.y], "diameterPx": b.diameter, "fill": b.fill, "aspect": b.aspect]
         }
         if let d = device {
             info["exposureSeconds"] = d.exposureDuration.seconds

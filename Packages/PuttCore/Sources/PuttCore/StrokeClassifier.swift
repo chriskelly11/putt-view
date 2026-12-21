@@ -278,7 +278,10 @@ public final class StrokeClassifier {
         let point = TrackPoint(time: t, center: b.center, diameter: b.diameter)
         let drift = b.center.distance(to: settleAnchor) / d
         let sizeOff = abs(b.diameter / d - 1) > config.diameterTolerance
-        if drift > config.settleDriftDiameters || sizeOff {
+        // Still sliding: moved noticeably over the last short window.
+        let moving = settleSamples.last(where: { t - $0.time >= config.settleMotionWindow })
+            .map { b.center.distance(to: $0.center) / d > config.settleMotionDiameters } ?? false
+        if drift > config.settleDriftDiameters || sizeOff || moving {
             if obs.square.contains(b.center) || settleOutsideSquareAllowed {
                 beginSettling([point], outsideAllowed: settleOutsideSquareAllowed, at: t, reason: .settleDrift)
             } else {
@@ -429,11 +432,11 @@ public final class StrokeClassifier {
         let displaced = track.count - 1
         let confirmD = config.confirmForwardDiameters
 
-        if target != nil, m.net > 2 * a.jitterDiameters, m.forward < -0.5 * confirmD {
+        if target != nil, m.forward < -max(a.jitterDiameters, 0.5) {
             rejectAndResettle(.wrongDirection, obs, &events)
             return
         }
-        if maxForward - m.forward > max(a.jitterDiameters, 0.5), m.forward < confirmD {
+        if maxForward > a.jitterDiameters, maxForward - m.forward > max(a.jitterDiameters, 0.5), m.forward < confirmD {
             rejectAndResettle(.reversal, obs, &events)
             return
         }
@@ -517,18 +520,28 @@ public final class StrokeClassifier {
 
     /// Onset estimate: back-extrapolate the first displaced observations to zero displacement,
     /// clamped between the last at-address frame and the first displaced frame.
+    /// The ball can already be moving while still inside the jitter radius, so the last
+    /// "at address" frame is not a lower bound; the arming time is.
     private func estimateOnset(_ a: Address) -> Double {
         guard track.count >= 2 else { return track.first?.time ?? lastTime }
         let t0 = track[0].time
         let p1 = track[1]
-        let d1 = p1.center.distance(to: a.center)
-        if track.count >= 3 {
-            let p2 = track[2]
-            let d2 = p2.center.distance(to: a.center)
-            let dt = p2.time - p1.time
-            if dt > 0, d2 > d1 {
-                let v = (d2 - d1) / dt
-                return min(p1.time, max(t0, p1.time - d1 / v))
+        let pts = Array(track.dropFirst().prefix(4))
+        if pts.count >= 2 {
+            // Least-squares line of distance-from-address against time, extrapolated to zero.
+            let ts = pts.map(\.time)
+            let ds = pts.map { $0.center.distance(to: a.center) }
+            let n = Double(pts.count)
+            let mt = ts.reduce(0, +) / n, md = ds.reduce(0, +) / n
+            var sxy = 0.0, sxx = 0.0
+            for i in 0..<pts.count {
+                sxy += (ts[i] - mt) * (ds[i] - md)
+                sxx += (ts[i] - mt) * (ts[i] - mt)
+            }
+            if sxx > 0, sxy > 0 {
+                let v = sxy / sxx
+                let onset = mt - md / v
+                return min(p1.time, max(a.armedAt, onset))
             }
         }
         return (t0 + p1.time) / 2

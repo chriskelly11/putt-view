@@ -9,6 +9,10 @@ public struct ClassifierConfig: Codable, Equatable, Sendable {
     /// Restart settling if the ball moves this far from where settling started.
     /// Measured from a fixed anchor so a series of small steps cannot walk the address.
     public var settleDriftDiameters = 0.35
+    /// Restart settling if the ball moved more than settleMotionDiameters over the last
+    /// settleMotionWindow seconds (it is still sliding, even if it has not drifted far yet).
+    public var settleMotionWindow = 0.1
+    public var settleMotionDiameters = 0.15
     /// A gap in visibility longer than this restarts settling.
     public var settleLossTolerance = 0.12
     /// Movement threshold at address is max(minJitterDiameters, noiseMultiplier * measured noise),

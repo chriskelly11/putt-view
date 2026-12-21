@@ -1,60 +1,36 @@
 import Accelerate
 import CoreGraphics
 import Foundation
+import PuttCore
 
-enum DetectorState: String {
-    case learning = "Learning mat…"
-    case empty = "Place a ball in the box"
-    case settling = "Ball seen…"
-    case ready = "Ready, putt!"
-    case confirming = "Ball left…"
-    case counted = "Counted"
-    case cameraMoving = "Hold the phone still"
+enum DetectorPhase: String {
+    case learning = "Learning mat"
+    case active = "Active"
+    case cameraMoving = "Hold still"
 }
 
-enum DetectorEvent {
-    case none
-    case ballReady
-    case putt
-    case lockCamera
-    case unlockCamera
+/// Result of analysing one frame. Observations only: counting happens in PuttCore.
+struct DetectorFrame {
+    var status: FrameStatus
+    /// Ball-like regions in the acquisition ROI, in buffer pixels.
+    var candidates: [BallCandidate]
+    /// true = lock exposure/focus/white balance, false = unlock, nil = no change.
+    var cameraLock: Bool?
 }
 
-/// A ball candidate, in normalized buffer coordinates (0-1, native landscape orientation,
-/// origin top-left), the same space as AVCaptureVideoPreviewLayer's metadata-output rects.
-struct BlobInfo {
-    var rect: CGRect
-    var areaFraction: Double
-    var fill: Double
-    var aspect: Double
-}
-
-struct DetectorStats {
-    var state: DetectorState = .learning
-    var fps: Double = 0
-    var background: Int = 0
-    var threshold: Int = 0
-    var blob: BlobInfo?
-    var brightRegions: Int = 0
-    var sceneChange: Double = 0
-    var lastTrajectory: String = "–"
-}
-
-/// Finds a golf ball in the start box and runs the putt-counting state machine.
+/// Finds ball-like regions in the acquisition ROI (the placement square plus `roiPadding` square
+/// widths on every side, so a putted ball can be followed after it leaves the square).
 ///
 /// Per frame (all on the camera's frame queue):
-/// 1. Resample the box from the camera's brightness (Y) plane to a small grid (vImage scale).
-/// 2. Background brightness = median of the box (vImage histogram).
+/// 1. Resample the ROI from the camera's brightness (Y) plane to a small grid (vImage scale).
+/// 2. Background brightness = median of the grid (vImage histogram).
 /// 3. Candidate pixels = much brighter than the background AND brighter than the learned
 ///    empty-mat image, so painted lines and dots on the mat are ignored.
 /// 4. Remove specks with a 3x3 morphological open (vImage min, then max).
-/// 5. Group candidate pixels into connected regions; keep one that is ball-sized and round
-///    (fill ratio of its bounding box, width-to-height ratio).
+/// 5. Group candidate pixels into connected regions; keep every ball-sized, round one.
 ///
-/// Counting: ball at rest 0.5 s -> Ready. Ball gone 0.1 s -> Confirming. Still gone after
-/// 0.5 s more -> one putt. If the ball reappears during confirmation (putter briefly covered it),
-/// go back to Ready without counting. Counting pauses while the phone moves (CoreMotion), and the
-/// mat is relearned if the view changed.
+/// The detector also pauses while the phone moves (CoreMotion) and relearns the mat when the
+/// view changed. It never decides whether a putt happened.
 final class BallDetector {
     // MARK: Tunables
 
@@ -62,35 +38,39 @@ final class BallDetector {
     var brightnessDelta: Int = 50
     /// How much brighter than the learned empty-mat image a pixel must be.
     var diffDelta: Float = 30
+    /// Area limits as a fraction of the placement square's area (same meaning as v0.2).
     var minAreaFraction = 0.008
     var maxAreaFraction = 0.55
     var minFill = 0.5
     var aspectRange: ClosedRange<Double> = 0.6...1.67
+    /// ROI padding around the square, in square widths/heights per side.
+    var roiPadding: CGFloat = 2.0
 
     // MARK: Public state
 
-    private(set) var state: DetectorState = .learning
-    private(set) var blob: BlobInfo?
+    private(set) var phase: DetectorPhase = .learning
     private(set) var background = 0
     private(set) var threshold = 0
     private(set) var brightRegions = 0
     private(set) var sceneChange = 0.0
-    /// The ball's rect when it was last at rest in the box (normalized buffer coords).
-    private(set) var readyBallRect: CGRect?
+    /// The acquisition ROI, normalized buffer coordinates.
+    private(set) var roi: CGRect = .zero
 
     // MARK: Grid buffers
 
-    private let maxGridSide = 80
+    private let maxGridSide = 160
     private var gw = 0
     private var gh = 0
     private var zone: CGRect = .zero
+    /// ROI in buffer pixels.
+    private var roiPx = (x: 0, y: 0, w: 0, h: 0)
+    private var squareCells = 1.0
     private var cur: [UInt8] = []
     private var mask: [UInt8] = []
     private var tmp: [UInt8] = []
     private var labels: [Int32] = []
     private var baseline: [Float] = []
     private var accum: [Float] = []
-    private var hist = [vImagePixelCount](repeating: 0, count: 256)
     private var stack: [Int] = []
 
     // Whole-frame brightness samples, to notice when the camera's view changed.
@@ -99,16 +79,11 @@ final class BallDetector {
     private var global: [UInt8] = []
     private var sceneRef: [UInt8]?
 
-    // MARK: State machine bookkeeping
-
     private var needsRelearn = true
     private var learnFrames = 0
-    private var stateSince: Double = 0
-    private var ballSince: Double?
-    private var ballStartCenter: CGPoint = .zero
-    private var missingSince: Double?
     private var bigChangeSince: Double?
-    private var expectedArea: Double?
+    /// Ball diameter at the last address, in grid cells, to reject much bigger/smaller regions.
+    private var expectedDiameterCells: Double?
 
     private struct Region {
         var area = 0
@@ -120,135 +95,110 @@ final class BallDetector {
 
     func requestRelearn() { needsRelearn = true }
 
+    /// Called when the classifier arms on a ball (diameter in buffer pixels).
+    func setExpectedBallDiameter(_ px: Double?) {
+        guard let px, roiPx.w > 0, gw > 0 else { expectedDiameterCells = nil; return }
+        expectedDiameterCells = px * Double(gw) / Double(roiPx.w)
+    }
+
     // MARK: - Per frame
 
+    /// - Parameters:
+    ///   - square: placement square, normalized buffer coordinates.
+    ///   - allowBaselineUpdate: true while no ball is armed, so the empty-mat image follows slow drift.
     func process(luma: UnsafePointer<UInt8>, width: Int, height: Int, bytesPerRow: Int,
-                 zone newZone: CGRect, time t: Double, secondsSinceBigMotion: Double) -> DetectorEvent {
+                 square newZone: CGRect, time t: Double, secondsSinceBigMotion: Double,
+                 allowBaselineUpdate: Bool) -> DetectorFrame {
         sampleGlobal(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow)
         sceneChange = sceneRef.map { change(global, $0) } ?? 0
 
         // 1. Phone being moved: freeze everything.
         if secondsSinceBigMotion < 1.0 {
-            if state != .cameraMoving { enter(.cameraMoving, at: t) }
-            blob = nil
-            return .none
+            phase = .cameraMoving
+            return DetectorFrame(status: .cameraMoving, candidates: [], cameraLock: nil)
         }
-        if state == .cameraMoving {
-            if sceneRef == nil || sceneChange > 0.25 { return beginLearning(at: t) }
-            enter(.empty, at: t) // camera settled back to the same view
+        if phase == .cameraMoving {
+            if sceneRef == nil || sceneChange > 0.25 { return beginLearning() }
+            phase = .active // camera settled back to the same view
         }
 
         // 2. Big lasting change without phone motion (lights changed, mount bumped): relearn.
-        if state != .learning, sceneChange > 0.6 {
+        if phase != .learning, sceneChange > 0.6 {
             if bigChangeSince == nil { bigChangeSince = t }
             if let since = bigChangeSince, t - since > 2 {
                 bigChangeSince = nil
-                return beginLearning(at: t)
+                return beginLearning()
             }
         } else {
             bigChangeSince = nil
         }
 
-        // 3. Box geometry.
-        let x0 = max(0, Int(newZone.minX * CGFloat(width)))
-        let x1 = min(width, Int(newZone.maxX * CGFloat(width)))
-        let y0 = max(0, Int(newZone.minY * CGFloat(height)))
-        let y1 = min(height, Int(newZone.maxY * CGFloat(height)))
-        let zw = x1 - x0
-        let zh = y1 - y0
-        guard zw >= 8, zh >= 8 else { blob = nil; return .none }
-
-        if newZone != zone { configureGrid(zoneWidth: zw, zoneHeight: zh); zone = newZone; needsRelearn = true }
+        // 3. ROI geometry: the square plus padding, clamped to the frame.
+        if newZone != zone || gw == 0 {
+            zone = newZone
+            let padded = newZone.insetBy(dx: -newZone.width * roiPadding, dy: -newZone.height * roiPadding)
+                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            roi = padded
+            let x0 = max(0, Int(padded.minX * CGFloat(width)))
+            let x1 = min(width, Int(padded.maxX * CGFloat(width)))
+            let y0 = max(0, Int(padded.minY * CGFloat(height)))
+            let y1 = min(height, Int(padded.maxY * CGFloat(height)))
+            roiPx = (x0, y0, x1 - x0, y1 - y0)
+            guard roiPx.w >= 8, roiPx.h >= 8 else { gw = 0; return DetectorFrame(status: .unavailable, candidates: [], cameraLock: nil) }
+            configureGrid(zoneWidth: roiPx.w, zoneHeight: roiPx.h)
+            let sqW = Double(newZone.width * CGFloat(width)) * Double(gw) / Double(roiPx.w)
+            let sqH = Double(newZone.height * CGFloat(height)) * Double(gh) / Double(roiPx.h)
+            squareCells = max(1, sqW * sqH)
+            expectedDiameterCells = nil
+            needsRelearn = true
+        }
+        guard gw > 0 else { return DetectorFrame(status: .unavailable, candidates: [], cameraLock: nil) }
         if needsRelearn {
             needsRelearn = false
-            return beginLearning(at: t)
+            return beginLearning()
         }
 
         // 4. Image analysis.
-        sampleZone(luma: luma, x0: x0, y0: y0, zw: zw, zh: zh, bytesPerRow: bytesPerRow)
+        sampleZone(luma: luma, x0: roiPx.x, y0: roiPx.y, zw: roiPx.w, zh: roiPx.h, bytesPerRow: bytesPerRow)
         computeBackground()
 
-        if state == .learning { return learnStep(at: t) }
+        if phase == .learning { return learnStep() }
 
         buildMask(useBaseline: true)
         openMask()
         let regions = findRegions()
-        let best = bestBall(in: regions)
-        blob = best.map { blobInfo(for: $0) }
+        let balls = regions.filter(isBallLike).map(candidate(for:))
 
-        // 5. Counting state machine.
-        switch state {
-        case .empty, .settling:
+        if allowBaselineUpdate {
             updateBaseline(rate: 0.03)
             if sceneChange < 0.1 { sceneRef = global } // follow slow lighting drift
-            if let b = blob {
-                let c = CGPoint(x: b.rect.midX, y: b.rect.midY)
-                if ballSince == nil || distanceInZone(c, ballStartCenter) > 0.15 {
-                    ballSince = t
-                    ballStartCenter = c
-                }
-                state = .settling
-                if let since = ballSince, t - since >= 0.5 {
-                    expectedArea = expectedArea.map { $0 * 0.7 + b.areaFraction * 0.3 } ?? b.areaFraction
-                    readyBallRect = b.rect
-                    enter(.ready, at: t)
-                    return .ballReady
-                }
-            } else {
-                ballSince = nil
-                state = .empty
-            }
-
-        case .ready:
-            if blob != nil {
-                missingSince = nil
-            } else {
-                if missingSince == nil { missingSince = t }
-                if let since = missingSince, t - since >= 0.1 { enter(.confirming, at: t) }
-            }
-
-        case .confirming:
-            if let b = blob, let r = readyBallRect,
-               distanceInZone(CGPoint(x: b.rect.midX, y: b.rect.midY), CGPoint(x: r.midX, y: r.midY)) < 0.2 {
-                enter(.ready, at: t) // putter or hand covered it briefly; ball never left
-            } else if t - stateSince >= 0.5 {
-                enter(.counted, at: t)
-                return .putt
-            }
-
-        case .counted:
-            if t - stateSince > 0.7 { enter(.empty, at: t) }
-
-        case .learning, .cameraMoving:
-            break
         }
-        return .none
+        return DetectorFrame(status: .ok, candidates: balls, cameraLock: nil)
     }
 
-    /// Copies of the current box image and candidate mask, for debug snapshots.
+    /// Copies of the current ROI image and candidate mask, for debug snapshots.
     func debugImages() -> (zone: [UInt8], mask: [UInt8], width: Int, height: Int) {
         (cur, mask, gw, gh)
     }
 
     // MARK: - Learning
 
-    private func beginLearning(at t: Double) -> DetectorEvent {
-        enter(.learning, at: t)
+    private func beginLearning() -> DetectorFrame {
+        phase = .learning
         learnFrames = 0
         baseline = []
         accum = [Float](repeating: 0, count: gw * gh)
-        readyBallRect = nil
-        blob = nil
-        return .unlockCamera
+        return DetectorFrame(status: .unavailable, candidates: [], cameraLock: false)
     }
 
-    /// First 12 frames: let auto-exposure settle. Next 20: average the empty box,
+    /// First 12 frames: let auto-exposure settle. Next 20: average the empty ROI,
     /// replacing any ball-like region with the background level so a ball sitting in the
-    /// box while learning doesn't become part of "empty".
-    private func learnStep(at t: Double) -> DetectorEvent {
+    /// square while learning doesn't become part of "empty".
+    private func learnStep() -> DetectorFrame {
         learnFrames += 1
-        blob = nil
-        guard learnFrames > 12, accum.count == cur.count else { return .none }
+        guard learnFrames > 12, accum.count == cur.count else {
+            return DetectorFrame(status: .unavailable, candidates: [], cameraLock: nil)
+        }
 
         buildMask(useBaseline: false)
         openMask()
@@ -264,10 +214,10 @@ final class BallDetector {
         if learnFrames >= 32 {
             baseline = accum.map { $0 / 20 }
             sceneRef = global
-            enter(.empty, at: t)
-            return .lockCamera
+            phase = .active
+            return DetectorFrame(status: .unavailable, candidates: [], cameraLock: true)
         }
-        return .none
+        return DetectorFrame(status: .unavailable, candidates: [], cameraLock: nil)
     }
 
     private func updateBaseline(rate: Float) {
@@ -276,7 +226,6 @@ final class BallDetector {
             baseline[k] = baseline[k] * (1 - rate) + Float(cur[k]) * rate
         }
     }
-
     // MARK: - Image steps (Accelerate / vImage)
 
     private func configureGrid(zoneWidth: Int, zoneHeight: Int) {
@@ -313,7 +262,6 @@ final class BallDetector {
                 _ = vImageHistogramCalculation_Planar8(&buf, hp.baseAddress!, vImage_Flags(kvImageNoFlags))
             }
         }
-        hist = counts
         let half = vImagePixelCount(cur.count / 2)
         var total: vImagePixelCount = 0
         var median = 0
@@ -391,7 +339,7 @@ final class BallDetector {
     private func measures(_ r: Region) -> (areaFraction: Double, fill: Double, aspect: Double) {
         let bw = Double(r.maxX - r.minX + 1)
         let bh = Double(r.maxY - r.minY + 1)
-        return (Double(r.area) / Double(cur.count), Double(r.area) / (bw * bh), bw / bh)
+        return (Double(r.area) / squareCells, Double(r.area) / (bw * bh), bw / bh)
     }
 
     private func isBallLike(_ r: Region) -> Bool {
@@ -399,25 +347,23 @@ final class BallDetector {
         let m = measures(r)
         guard m.areaFraction >= minAreaFraction, m.areaFraction <= maxAreaFraction,
               m.fill >= minFill, aspectRange.contains(m.aspect) else { return false }
-        if let e = expectedArea {
-            return m.areaFraction >= e * 0.4 && m.areaFraction <= e * 2.5
+        if let e = expectedDiameterCells {
+            let d = Double(r.maxX - r.minX + 1 + r.maxY - r.minY + 1) / 2
+            return d >= e * 0.6 && d <= e * 1.6
         }
         return true
     }
 
-    private func bestBall(in regions: [Region]) -> Region? {
-        regions.filter(isBallLike).max { $0.area < $1.area }
-    }
-
-    private func blobInfo(for r: Region) -> BlobInfo {
+    /// Region → candidate in buffer pixels.
+    private func candidate(for r: Region) -> BallCandidate {
         let m = measures(r)
-        let gx = CGFloat(r.minX) / CGFloat(gw)
-        let gy = CGFloat(r.minY) / CGFloat(gh)
-        let gW = CGFloat(r.maxX - r.minX + 1) / CGFloat(gw)
-        let gH = CGFloat(r.maxY - r.minY + 1) / CGFloat(gh)
-        let rect = CGRect(x: zone.minX + gx * zone.width, y: zone.minY + gy * zone.height,
-                          width: gW * zone.width, height: gH * zone.height)
-        return BlobInfo(rect: rect, areaFraction: m.areaFraction, fill: m.fill, aspect: m.aspect)
+        let cellW = Double(roiPx.w) / Double(gw)
+        let cellH = Double(roiPx.h) / Double(gh)
+        let cx = Double(roiPx.x) + (Double(r.minX + r.maxX + 1) / 2) * cellW
+        let cy = Double(roiPx.y) + (Double(r.minY + r.maxY + 1) / 2) * cellH
+        let dw = Double(r.maxX - r.minX + 1) * cellW
+        let dh = Double(r.maxY - r.minY + 1) * cellH
+        return BallCandidate(center: Vec2(cx, cy), diameter: (dw + dh) / 2, fill: m.fill, aspect: m.aspect)
     }
 
     // MARK: - Whole-frame change
@@ -438,21 +384,5 @@ final class BallDetector {
         var changed = 0
         for k in 0..<a.count where abs(Int(a[k]) - Int(b[k])) > 25 { changed += 1 }
         return Double(changed) / Double(a.count)
-    }
-
-    // MARK: - Helpers
-
-    private func enter(_ s: DetectorState, at t: Double) {
-        state = s
-        stateSince = t
-        ballSince = nil
-        missingSince = nil
-    }
-
-    /// Distance between two normalized-buffer points, in units of the box's larger side.
-    private func distanceInZone(_ a: CGPoint, _ b: CGPoint) -> Double {
-        let side = max(zone.width, zone.height)
-        guard side > 0 else { return 0 }
-        return Double(hypot(a.x - b.x, a.y - b.y) / side)
     }
 }

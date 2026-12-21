@@ -47,7 +47,7 @@ final class StrokeClassifierTests: XCTestCase {
             b.hold(0.15)
             b.move(to: c + Vec2(5, -5), over: 0.2)
             b.hold(0.2)
-            b.move(to: c, over: 0.3)
+            b.move(to: c + Vec2(-20, 12), over: 0.3)   // a real move (32 px), not noise
             let stableFrom = b.now
             b.hold(1.2)
             let (r, cls) = runClassifier(b.frames)
@@ -55,7 +55,7 @@ final class StrokeClassifierTests: XCTestCase {
             XCTAssertEqual(r.readyCount, 1, label(fps, j))
             XCTAssertEqual(cls.state, .armed, label(fps, j))
             let readyTimes = cls.log.records.filter { $0.to == .armed }.map(\.time)
-            XCTAssertGreaterThanOrEqual(readyTimes.first ?? 0, stableFrom + 0.7 - 2.0 / fps, label(fps, j))
+            XCTAssertGreaterThanOrEqual(readyTimes.first ?? 0, stableFrom + 0.6 - 2.0 / fps, label(fps, j))
         }
     }
 

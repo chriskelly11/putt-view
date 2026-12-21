@@ -77,3 +77,25 @@ final class CountLedgerTests: XCTestCase {
         XCTAssertEqual(back, l)
     }
 }
+
+final class EventLogExportTests: XCTestCase {
+    func testExportContainsAllFilesAndRows() {
+        var b = TraceBuilder(fps: 60, seed: 2)
+        b.hold(0.3)
+        b.place(TraceBuilder.center)
+        b.hold(1.0)
+        b.move(to: TraceBuilder.center + Vec2(20, 0), over: 0.1)   // adjustment
+        b.hold(1.2)
+        b.roll(direction: Vec2(1, 0), speedDiamPerSec: 15, seconds: 1)
+        let (r, cls) = runClassifier(b.frames)
+        let files = EventLogExport.files(decisions: cls.log.records, attempts: r.attempts, ledger: r.ledger,
+                                         config: cls.config, mode: .classifier, target: cls.target, appVersion: "test")
+        XCTAssertEqual(Set(files.keys), ["decisions.csv", "attempts.csv", "ledger.csv", "meta.json"])
+        let attemptLines = files["attempts.csv"]!.split(separator: "\n")
+        XCTAssertEqual(attemptLines.count, 1 + r.attempts.count)
+        XCTAssertTrue(files["attempts.csv"]!.contains(",adjustment,"))
+        XCTAssertTrue(files["attempts.csv"]!.contains(",confirmed,confirmed,"))
+        XCTAssertTrue(files["meta.json"]!.contains("\"count\" : 1"))
+        XCTAssertTrue(files["meta.json"]!.contains("confirmForwardDiameters"))
+    }
+}

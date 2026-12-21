@@ -6,18 +6,25 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "3"
+packages:
+  PuttCore:
+    path: Packages/PuttCore
 targets:
   PuttingSim:
     type: application
     platform: iOS
     sources: [PuttingSim]
+    dependencies:
+      - package: PuttCore
     scheme: {}
     info:
       path: Support/Info.plist
       properties:
         CFBundleDisplayName: Putt Counter
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSCameraUsageDescription: "The camera watches your putting mat to detect and count your putts."
         UILaunchScreen: {}
         UIRequiresFullScreen: true
