@@ -58,6 +58,44 @@ struct CounterView: View {
                         .allowsHitTesting(false)
                 }
 
+                // Result of the last decided putt, under the status bar. Display only.
+                if let card = viewModel.resultCard {
+                    Text(card)
+                        .font(.caption.monospacedDigit())
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        .frame(maxWidth: plan.statusBar.width)
+                        .position(x: plan.statusBar.midX, y: plan.statusBar.maxY + 26)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("Last putt: \(card)")
+                }
+
+                // Offer to set the aim from the last putts (aim = any).
+                if viewModel.aimSuggestion != nil {
+                    VStack(spacing: 8) {
+                        Text(viewModel.aimSuggestionText)
+                            .font(.footnote)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 8) {
+                            Button("Use it") { viewModel.acceptAimSuggestion(flip: false) }
+                                .buttonStyle(.borderedProminent)
+                            Button("Flip") { viewModel.acceptAimSuggestion(flip: true) }
+                                .buttonStyle(.bordered)
+                            Button("Not now") { viewModel.dismissAimSuggestion() }
+                                .buttonStyle(.bordered)
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                    .padding(12)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .frame(maxWidth: min(geo.size.width - 24, 380))
+                    .position(x: plan.controlBar.midX, y: plan.controlBar.minY - 70)
+                }
+
                 if let error = viewModel.cameraError {
                     Text(error)
                         .padding()
@@ -195,7 +233,7 @@ struct CounterView: View {
             Spacer(minLength: 2)
             roundButton(viewModel.paused ? "play.fill" : "pause.fill",
                         label: viewModel.paused ? "Resume counting" : "Pause counting") { viewModel.togglePause() }
-            roundButton(viewModel.aim.symbol, label: viewModel.aim.label) { viewModel.aim = viewModel.aim.next }
+            roundButton(viewModel.aim.symbol, label: viewModel.aim.label) { viewModel.cycleAim() }
             moreMenu
             Spacer(minLength: 2)
             roundButton("plus", label: "Add one putt") { viewModel.addManual(reason: "Missed putt") }
@@ -223,6 +261,9 @@ struct CounterView: View {
             Button { viewModel.exportLog() } label: { Label("Export event log", systemImage: "square.and.arrow.up") }
             Button { viewModel.saveSnapshot() } label: { Label("Save snapshot", systemImage: "camera.viewfinder") }
             Button { viewModel.relearnMat() } label: { Label("Relearn mat", systemImage: "arrow.clockwise") }
+            if viewModel.learnedAim != nil {
+                Button { viewModel.clearLearnedAim() } label: { Label("Clear learned aim", systemImage: "scope") }
+            }
             Toggle(isOn: $viewModel.soundOn) { Label("Sound", systemImage: "speaker.wave.2") }
             Picker("Counting", selection: $viewModel.mode) {
                 Text("v0.3 stroke classifier").tag(CountingMode.classifier)
@@ -270,6 +311,9 @@ struct CounterView: View {
                         s.sceneChange * 100, viewModel.trajectoryConfirmed, viewModel.autoCountsThisRun, s.lastTrajectory))
             Text("Auto \(ledger.autoCount) · added \(ledger.manualAdds) · removed \(ledger.manualRemoves) · needs review \(viewModel.needsReviewCount)")
             Text(viewModel.mappingCheck)
+            Text(String(format: "Preview rotation %@ · conversion %@ · %@",
+                        viewModel.connectionRotation.map { String(format: "%.0f°", $0) } ?? "unknown",
+                        viewModel.conversionUsed, viewModel.aim.label))
             Text(String(format: "Research %@ · clips %d saved / %d incomplete / %d failed · %.0f MB · history %.0f s",
                         viewModel.research.health.label, viewModel.research.counts.saved,
                         viewModel.research.counts.incomplete, viewModel.research.counts.failed,
@@ -277,9 +321,10 @@ struct CounterView: View {
             Text(String(format: "Stride %d · %.1f ms/frame · camera drops %d · memory %.0f MB",
                         s.analysisStride, s.processMs, s.cameraDrops, viewModel.memorySamplesMB.last ?? 0))
             if let last = viewModel.recentAttempts.last {
-                Text(String(format: "Last attempt #%d %@ (%@) · %.2f diam · %d obs · %.0f ms latency",
+                Text(String(format: "Last attempt #%d %@ (%@) · %.2f diam · %d obs · %.0f ms latency%@",
                             last.id, last.outcome.rawValue, last.reason.rawValue, last.forwardDiameters,
-                            last.observations, last.decisionLatency * 1000))
+                            last.observations, last.decisionLatency * 1000,
+                            last.offAimDegrees.map { String(format: " · %.0f° off aim", $0) } ?? ""))
             }
             HStack {
                 Text("Ball brightness")

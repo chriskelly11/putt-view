@@ -186,7 +186,7 @@ extension CounterViewModel {
                     let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") +
                         " (" + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") + ")"
                     let mem = self.memorySamplesMB
-                    let meta = SessionMeta(
+                    var meta = SessionMeta(
                         sessionID: session.id.uuidString, startWall: session.start.timeIntervalSince1970,
                         endWall: Date().timeIntervalSince1970, appVersion: version,
                         deviceModelIdentifier: Self.machineIdentifier(), systemVersion: UIDevice.current.systemVersion,
@@ -203,8 +203,10 @@ extension CounterViewModel {
                                 "cameraDroppedFrames": String(self.stats.cameraDrops),
                                 "memoryMB_first_last_max": mem.isEmpty ? "n/a" :
                                     String(format: "%.0f / %.0f / %.0f", mem.first!, mem.last!, mem.max()!)])
+                    meta.preview = self.previewRecord
                     let sessionDir = dir ?? (FileManager.default.fileExists(atPath: fallbackDir.path) ? fallbackDir : nil)
-                    SessionExporter.export(sessionDir: sessionDir, session: session, meta: meta, decisions: decisions) { result in
+                    SessionExporter.export(sessionDir: sessionDir, session: session, meta: meta, decisions: decisions,
+                                           followThroughs: self.followThroughs) { result in
                         self.exportInProgress = false
                         switch result {
                         case .success(let url):

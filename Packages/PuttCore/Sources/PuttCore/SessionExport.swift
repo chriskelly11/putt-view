@@ -18,6 +18,8 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     public var practice: String
     /// Free-form environment notes (memory trend, processing stride, ...), all optional.
     public var notes: [String: String] = [:]
+    /// How the preview, the square and the aim were converted to buffer pixels (v0.4).
+    public var preview: PreviewRecord? = nil
 
     public init(sessionID: String, startWall: Double, endWall: Double?, appVersion: String,
                 deviceModelIdentifier: String, systemVersion: String, countingMode: String,
@@ -37,6 +39,39 @@ public struct SessionMeta: Codable, Equatable, Sendable {
         self.geometry = geometry
         self.thermal = thermal
         self.practice = practice
+    }
+}
+
+/// The buffer ↔ screen conversion actually in use, for the record. No logic reads it back.
+public struct PreviewRecord: Codable, Equatable, Sendable {
+    /// Clockwise rotation from the buffer to the screen, as reported by the preview connection
+    /// (videoRotationAngle); nil if the connection did not report one.
+    public var connectionRotationDegrees: Double?
+    /// Rotation used by the pure mapping.
+    public var mappingRotationDegrees: Int
+    public var mirrored: Bool
+    /// Largest corner difference between the pure mapping and the preview layer for the square,
+    /// as a fraction of the frame; nil if the layer was not ready.
+    public var crossCheckDifference: Double?
+    /// "mapping" or "previewLayer": which conversion the square, ball marker, track and aim used.
+    public var conversionUsed: String
+    /// "any", "up", "right", "down", "left" or "learned".
+    public var aimSetting: String
+    /// Aim as a unit vector in screen points (y down) and in buffer pixels; nil for "any".
+    public var aimView: Vec2?
+    public var aimBuffer: Vec2?
+
+    public init(connectionRotationDegrees: Double?, mappingRotationDegrees: Int, mirrored: Bool,
+                crossCheckDifference: Double?, conversionUsed: String, aimSetting: String,
+                aimView: Vec2?, aimBuffer: Vec2?) {
+        self.connectionRotationDegrees = connectionRotationDegrees
+        self.mappingRotationDegrees = mappingRotationDegrees
+        self.mirrored = mirrored
+        self.crossCheckDifference = crossCheckDifference
+        self.conversionUsed = conversionUsed
+        self.aimSetting = aimSetting
+        self.aimView = aimView
+        self.aimBuffer = aimBuffer
     }
 }
 
@@ -107,6 +142,25 @@ public enum SessionExport {
         "attempt_id,clip_id,mevo_launch_speed,mevo_speed_unit,mevo_launch_direction,mevo_direction_unit," +
         "mevo_distance,mevo_distance_unit,mevo_no_read,tape_offset,tape_offset_unit,notes"
 
+    public static let tracksHeader =
+        "attempt_id,outcome,end_reason,kind,index,time_s,x_px,y_px,diameter_px,fit_rms_diam"
+
+    /// tracks.csv: every follow-through as raw observations, then the fitted estimate.
+    public static func tracksCSV(_ records: [FollowThroughRecord]) -> String {
+        var rows = [tracksHeader]
+        for r in records {
+            let rms = num(r.fitRMSDiameters, 4)
+            for (kind, pts) in [("raw", r.raw), ("fitted", r.fitted)] {
+                for (i, p) in pts.enumerated() {
+                    rows.append([String(r.attemptID), r.outcome.rawValue, r.endReason.rawValue, kind, String(i),
+                                 num(p.time), num(p.center.x, 2), num(p.center.y, 2), num(p.diameter, 2), rms]
+                        .joined(separator: ","))
+                }
+            }
+        }
+        return rows.joined(separator: "\n") + "\n"
+    }
+
     static func clean(_ s: String) -> String {
         s.replacingOccurrences(of: ",", with: ";").replacingOccurrences(of: "\n", with: " ")
     }
@@ -119,7 +173,8 @@ public enum SessionExport {
     ///   - extraInventory: other files written by the app (path → bytes), e.g. segment videos.
     public static func files(meta: SessionMeta, clips: [ClipRecord], clipFrames: [String: [FrameRecord]],
                              segments: [SegmentInfo], attempts: [AttemptRecord], ledger: CountLedger,
-                             decisions: [DecisionRecord], extraInventory: [String: Int64]) -> [String: String] {
+                             decisions: [DecisionRecord], extraInventory: [String: Int64],
+                             followThroughs: [FollowThroughRecord] = []) -> [String: String] {
         let segByID = Dictionary(segments.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
         // events.csv: one row per clip, plus confirmed/needs-review attempts that have no clip.
@@ -181,6 +236,7 @@ public enum SessionExport {
             "ledger.csv": ledger.csv(),
             "decisions.csv": ([DecisionRecord.csvHeader] + decisions.map(\.csvRow)).joined(separator: "\n") + "\n",
             "attempts.csv": ([AttemptRecord.csvHeader] + attempts.map(\.csvRow)).joined(separator: "\n") + "\n",
+            "tracks.csv": tracksCSV(followThroughs),
             "README.txt": readme
         ]
 
@@ -233,6 +289,12 @@ public enum SessionExport {
     segments/       original encoded video segments (H.264 .mov), uncut, full scene, no UI. A clip's frames
                     are found through frames.csv; segments may extend beyond the clip window.
     ledger.csv, attempts.csv, decisions.csv   count changes, all attempts and classifier transitions.
+                    attempts.csv launch_dx/launch_dy = unit direction of the net movement at the decision
+                    (buffer pixels); off_aim_deg = its angle from the aim (empty when aim is "any").
+    tracks.csv      the ball followed after each decided attempt, until it stopped, was lost or a new
+                    ball armed: kind=raw rows are observations (buffer pixels, capture time); kind=fitted
+                    rows are an estimate (per-axis quadratic in time over the moving part). Display and
+                    logging only: the follow-through never changes the count.
 
     Verify on Windows (PowerShell, from the repo):
       powershell -ExecutionPolicy Bypass -File tools\\Verify-PuttSession.ps1 -Path <export.zip or folder>

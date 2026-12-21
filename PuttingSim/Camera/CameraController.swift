@@ -36,6 +36,11 @@ struct DetectorStats {
     var address: Address?
     /// Current candidate track, buffer pixels.
     var track: [Vec2] = []
+    /// The ball followed after its decision (address first), buffer pixels, and its attempt.
+    var follow: [Vec2] = []
+    var followAttemptID: Int?
+    /// Capture time of the frame these stats describe.
+    var time: Double = 0
     var bufferSize = Vec2(0, 0)
     var paused = false
     var analysisStride = 1
@@ -431,6 +436,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             stats.processMs = avgProcessSeconds * 1000
             stats.cameraDrops = cameraDrops
             stats.requestedFPS = requestedMode.fps
+            stats.follow = c.followTrack.map(\.center)
+            stats.followAttemptID = c.followAttemptID
+            stats.time = t
             DispatchQueue.main.async { self.onStats?(stats) }
         }
         if t - lastResearchTick > 0.5 {
@@ -461,6 +469,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
                 // Clip bookkeeping only; the count is applied on main from the same output.
                 recorder?.attemptClosed(a, intendedBlock: intendedBlock)
+            case .followThroughEnded:
+                break   // display and logging only (main queue)
             }
         }
         if out.legacyReady, engine.mode == .legacy, trajectoryRequest == nil {

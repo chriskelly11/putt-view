@@ -96,6 +96,24 @@ public struct PreviewMapping: Equatable, Codable, Sendable {
         return (p - o).normalized
     }
 
+    /// A direction through any point converter (for example the preview layer's own conversion):
+    /// converts `origin` and `origin + v * step` and returns the normalized difference. Using the
+    /// square's center as the origin makes the aim follow exactly the conversion the square used.
+    public static func direction(at origin: Vec2, along v: Vec2, step: Double = 40,
+                                 convert: (Vec2) -> Vec2) -> Vec2? {
+        guard let u = v.normalized else { return nil }
+        return (convert(origin + u * step) - convert(origin)).normalized
+    }
+
+    /// Clockwise rotation in whole quarter turns from a capture connection's rotation angle
+    /// (AVCaptureConnection.videoRotationAngle), or nil if it is not a multiple of 90°.
+    public static func quarterTurns(fromRotationAngle angle: Double) -> Int? {
+        guard angle.isFinite else { return nil }
+        let r = ((Int(angle.rounded()) % 360) + 360) % 360
+        guard abs(angle.rounded() - angle) < 0.5, r % 90 == 0 else { return nil }
+        return r
+    }
+
     public func viewDirection(fromBuffer v: Vec2) -> Vec2? {
         let c = bufferSize / 2
         return (viewPoint(fromBuffer: c + v) - viewPoint(fromBuffer: c)).normalized

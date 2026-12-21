@@ -4,9 +4,11 @@ import PuttCore
 import SwiftUI
 import UIKit
 
-/// Target arrow, set on screen. Reversible: tap cycles any → up → right → down → left.
+/// Target arrow. Tap cycles any → up → right → down → left (→ learned, when one is set) → any.
+/// Screen directions are converted to buffer pixels through the same conversion as the square;
+/// "learned" is already in buffer pixels (the median launch direction of your putts).
 enum AimDirection: String, CaseIterable {
-    case any, up, right, down, left
+    case any, up, right, down, left, learned
 
     /// Direction in preview (screen) points.
     var viewVector: Vec2? {
@@ -16,6 +18,7 @@ enum AimDirection: String, CaseIterable {
         case .right: return Vec2(1, 0)
         case .down: return Vec2(0, 1)
         case .left: return Vec2(-1, 0)
+        case .learned: return nil
         }
     }
 
@@ -26,14 +29,22 @@ enum AimDirection: String, CaseIterable {
         case .right: return "arrow.right"
         case .down: return "arrow.down"
         case .left: return "arrow.left"
+        case .learned: return "scope"
         }
     }
 
-    var label: String { self == .any ? "Aim: any" : "Aim: \(rawValue)" }
+    var label: String {
+        switch self {
+        case .any: return "Aim: any"
+        case .learned: return "Aim: learned from your putts"
+        default: return "Aim: \(rawValue)"
+        }
+    }
 
-    var next: AimDirection {
-        let all = AimDirection.allCases
-        return all[(all.firstIndex(of: self)! + 1) % all.count]
+    func next(hasLearned: Bool) -> AimDirection {
+        let order: [AimDirection] = [.any, .up, .right, .down, .left] + (hasLearned ? [.learned] : [])
+        guard let i = order.firstIndex(of: self) else { return .any }
+        return order[(i + 1) % order.count]
     }
 }
 
@@ -55,10 +66,43 @@ final class CounterViewModel: ObservableObject {
     @Published var paused = false
     @Published var aim: AimDirection = AimDirection(rawValue: UserDefaults.standard.string(forKey: "aim") ?? "") ?? .any {
         didSet {
+            if aim == .learned, learnedAim == nil { aim = .any; return }
             UserDefaults.standard.set(aim.rawValue, forKey: "aim")
             pushTarget()
         }
     }
+    /// Aim learned from confirmed putts, buffer pixels (unit). Persisted.
+    @Published var learnedAim: Vec2? = {
+        guard let a = UserDefaults.standard.array(forKey: "learnedAim") as? [Double], a.count == 2 else { return nil }
+        return Vec2(a[0], a[1]).normalized
+    }() {
+        didSet {
+            if let l = learnedAim { UserDefaults.standard.set([l.x, l.y], forKey: "learnedAim") }
+            else { UserDefaults.standard.removeObject(forKey: "learnedAim") }
+        }
+    }
+    /// The aim as drawn on screen (unit, screen points, y down); nil for "any".
+    @Published private(set) var aimViewVector: Vec2?
+    /// The aim handed to the classifier (unit, buffer pixels); nil for "any".
+    private(set) var aimBuffer: Vec2?
+    /// Offer to set the aim from the last putts (median launch direction, buffer pixels).
+    @Published private(set) var aimSuggestion: Vec2?
+    private var anyAimLaunches: [Vec2] = []
+    private var suggestionDismissed = false
+
+    /// The persistent path line (v0.4), in preview points, and its opacity (fades when idle).
+    @Published private(set) var pathPoints: [CGPoint] = []
+    @Published private(set) var pathOpacity: Double = 0
+    @Published private(set) var pathOutcome: AttemptOutcome?
+    private var path = PathDisplay()
+    /// Small result card for the last decided putt; cleared when the next ball arms.
+    @Published private(set) var resultCard: String?
+    private var cardAttempt: AttemptRecord?
+    private var cardTitle = ""
+    /// Follow-throughs this session, for the export (memory only, capped).
+    private(set) var followThroughs: [FollowThroughRecord] = []
+    /// Largest square corner difference between the pure mapping and the preview layer.
+    private(set) var crossCheckDiff: Double?
     @Published var mode: CountingMode = CountingMode(rawValue: UserDefaults.standard.string(forKey: "countingMode") ?? "") ?? .classifier {
         didSet {
             UserDefaults.standard.set(mode.rawValue, forKey: "countingMode")
@@ -130,12 +174,56 @@ final class CounterViewModel: ObservableObject {
 
     // MARK: - Geometry
 
-    /// The single buffer ↔ preview conversion (portrait app, back camera, aspect fill).
+    /// Rotation the preview connection reports (buffer → screen, clockwise degrees), if any.
+    var connectionRotation: Double? {
+        guard let c = previewLayer?.connection else { return nil }
+        return Double(c.videoRotationAngle)
+    }
+
+    /// The pure buffer ↔ preview conversion. Rotation and mirroring come from the live preview
+    /// connection (90° / not mirrored only if it reports nothing). Cross-checked against the
+    /// preview layer in pushZone; if they disagree, the layer's own conversion is used instead.
     var mapping: PreviewMapping? {
         guard stats.bufferSize.x > 0, viewSize.width > 0 else { return nil }
+        let rotation = connectionRotation.flatMap(PreviewMapping.quarterTurns(fromRotationAngle:)) ?? 90
+        let mirrored = previewLayer?.connection?.isVideoMirrored ?? false
         let m = PreviewMapping(bufferSize: stats.bufferSize, viewSize: Vec2(viewSize.width, viewSize.height),
-                               rotationDegrees: 90, mirrored: false, gravity: .fill)
+                               rotationDegrees: rotation, mirrored: mirrored, gravity: .fill)
         return m.isValid ? m : nil
+    }
+
+    // MARK: The one conversion path (square, ball marker, track, path and aim all use these)
+
+    /// Buffer pixels → preview points, through whichever conversion the square uses.
+    func viewPoint(fromBuffer b: Vec2) -> CGPoint? {
+        let size = stats.bufferSize
+        guard size.x > 0, size.y > 0 else { return nil }
+        if useLayerConversion, let layer = previewLayer {
+            return layer.layerPointConverted(fromCaptureDevicePoint: CGPoint(x: b.x / size.x, y: b.y / size.y))
+        }
+        return mapping?.viewPoint(fromBuffer: b).cg
+    }
+
+    /// Preview points → buffer pixels, through whichever conversion the square uses.
+    func bufferPoint(fromView p: CGPoint) -> Vec2? {
+        let size = stats.bufferSize
+        guard size.x > 0, size.y > 0 else { return nil }
+        if useLayerConversion, let layer = previewLayer {
+            let d = layer.captureDevicePointConverted(fromLayerPoint: p)
+            return Vec2(Double(d.x) * size.x, Double(d.y) * size.y)
+        }
+        return mapping?.bufferPoint(fromView: Vec2(Double(p.x), Double(p.y)))
+    }
+
+    /// A buffer direction as drawn on screen, converted at the square's center.
+    func viewDirection(fromBuffer d: Vec2) -> Vec2? {
+        guard let origin = bufferPoint(fromView: CGPoint(x: zoneRect.midX, y: zoneRect.midY)) else { return nil }
+        var ok = true
+        let v = PreviewMapping.direction(at: origin, along: d) { b in
+            guard let p = self.viewPoint(fromBuffer: b) else { ok = false; return .zero }
+            return Vec2(Double(p.x), Double(p.y))
+        }
+        return ok ? v : nil
     }
 
     /// Ball radius in preview points (measured at address when known).
@@ -227,6 +315,7 @@ final class CounterViewModel: ObservableObject {
             let diff = max(abs(l.minX - viaMapping.minX), abs(l.minY - viaMapping.minY),
                            abs(l.maxX - viaMapping.maxX), abs(l.maxY - viaMapping.maxY))
             useLayerConversion = diff > 0.02
+            crossCheckDiff = Double(diff)
             mappingCheck = String(format: "mapping vs preview layer: %.2f%% of frame%@", diff * 100,
                                   useLayerConversion ? " (MISMATCH: using layer)" : "")
             if useLayerConversion { use = l }
@@ -239,9 +328,73 @@ final class CounterViewModel: ObservableObject {
         pushTarget()
     }
 
-    private func pushTarget() {
-        guard let v = aim.viewVector else { camera.setTarget(nil); return }
-        camera.setTarget(mapping?.bufferDirection(fromView: v))
+    /// Converts the aim with exactly the conversion the square used (two points through it,
+    /// from the square's center), so the classifier's aim always matches the arrow on screen.
+    func pushTarget() {
+        var buffer: Vec2?
+        var drawn: Vec2?
+        switch aim {
+        case .any:
+            break
+        case .learned:
+            buffer = learnedAim
+            drawn = learnedAim.flatMap(viewDirection(fromBuffer:))
+        default:
+            if let v = aim.viewVector {
+                drawn = v
+                var ok = true
+                let origin = Vec2(Double(zoneRect.midX), Double(zoneRect.midY))
+                let b = PreviewMapping.direction(at: origin, along: v) { p in
+                    guard let q = self.bufferPoint(fromView: p.cg) else { ok = false; return .zero }
+                    return q
+                }
+                buffer = ok ? b : nil
+            }
+        }
+        aimBuffer = buffer
+        aimViewVector = drawn
+        // No buffer yet → nil (any direction) until pushZone runs again on the first frame.
+        camera.setTarget(buffer)
+    }
+
+    func cycleAim() { aim = aim.next(hasLearned: learnedAim != nil) }
+
+    func acceptAimSuggestion(flip: Bool) {
+        guard let s = aimSuggestion else { return }
+        learnedAim = flip ? s * -1 : s
+        aimSuggestion = nil
+        if aim == .learned { pushTarget() } else { aim = .learned }
+        showToast(flip ? "Aim set: opposite of your putts" : "Aim set from your putts")
+    }
+
+    func dismissAimSuggestion() {
+        aimSuggestion = nil
+        suggestionDismissed = true
+    }
+
+    func clearLearnedAim() {
+        learnedAim = nil
+        anyAimLaunches = []
+        suggestionDismissed = false
+        if aim == .learned { aim = .any }
+        showToast("Learned aim cleared: aim is any direction")
+    }
+
+    /// "Set aim from your putts?" text, e.g. "They roll toward screen up, 3° right."
+    var aimSuggestionText: String {
+        guard let s = aimSuggestion else { return "" }
+        let n = anyAimLaunches.count
+        guard let v = viewDirection(fromBuffer: s), let axis = Aim.nearestScreenAxis(v) else {
+            return "Set the aim from your last \(n) putts?"
+        }
+        return "Your last \(n) putts rolled \(Self.describe(axis.degrees, from: "screen \(axis.name)")). Use that as the aim?"
+    }
+
+    /// "on screen up" / "4° right of screen up". Positive = clockwise on screen, which is to the
+    /// right for someone facing that way.
+    static func describe(_ degrees: Double, from reference: String) -> String {
+        let d = Int(abs(degrees).rounded())
+        return d == 0 ? "straight along \(reference)" : "\(d)° \(degrees > 0 ? "right" : "left") of \(reference)"
     }
 
     // MARK: - Controls
@@ -276,6 +429,14 @@ final class CounterViewModel: ObservableObject {
         camera.setIntendedBlock(practicePlan.currentBlockName)
         startResearchIfEnabled()
         recentAttempts = []
+        followThroughs = []
+        path = PathDisplay()
+        pathPoints = []
+        resultCard = nil
+        cardAttempt = nil
+        anyAimLaunches = []
+        aimSuggestion = nil
+        suggestionDismissed = false
         needsReviewCount = 0
         lastNeedsReviewID = nil
         autoCountsThisRun = 0
@@ -327,25 +488,34 @@ final class CounterViewModel: ObservableObject {
                                width: b.diameter / s.bufferSize.x, height: b.diameter / s.bufferSize.y)
                 return layer.layerRectConverted(fromMetadataOutputRect: r)
             }
-            trackPoints = s.track.map { p in
-                layer.layerPointConverted(fromCaptureDevicePoint: CGPoint(x: p.x / s.bufferSize.x, y: p.y / s.bufferSize.y))
-            }
         } else if let m = mapping {
             ballRect = s.ball.map { b in
                 m.viewRect(fromBuffer: Rect(center: b.center, width: b.diameter, height: b.diameter)).cg
             }
-            trackPoints = s.track.map { m.viewPoint(fromBuffer: $0).cg }
         } else {
             ballRect = nil
-            trackPoints = []
         }
+        trackPoints = s.track.compactMap(viewPoint(fromBuffer:))
+        path.follow(s.follow, attemptID: s.followAttemptID)
+        refreshPath(at: s.time)
+    }
+
+    private func refreshPath(at t: Double) {
+        let o = path.opacity(at: t)
+        pathOpacity = o
+        pathOutcome = path.outcome
+        pathPoints = o > 0 ? path.points.compactMap(viewPoint(fromBuffer:)) : []
+        if o <= 0, path.endedAt != nil, resultCard != nil { resultCard = nil }
     }
 
     private func handle(_ d: FrameDecisions) {
         let out = d.output
+        path.apply(out.events, at: out.time)
         for e in out.events {
             switch e {
             case .ready:
+                resultCard = nil
+                cardAttempt = nil
                 if out.mode == .classifier {
                     readyCue()
                     coach.say("Ready")
@@ -357,14 +527,35 @@ final class CounterViewModel: ObservableObject {
                 store?.recordAttempt(a, block: practicePlan.currentBlockName)
                 recentAttempts.append(a)
                 if recentAttempts.count > 300 { recentAttempts.removeFirst(recentAttempts.count - 300) }
-                if a.outcome == .needsReview, out.mode == .classifier {
+                guard out.mode == .classifier else { break }
+                switch a.outcome {
+                case .needsReview:
                     needsReviewCount += 1
                     lastNeedsReviewID = a.id
-                    flash = ("Needs review", .orange, Date().addingTimeInterval(1.5))
-                    showToast("Attempt #\(a.id) needs review: hold + if it was a putt")
+                    flash = ("Needs review: \(Self.reasonText(a))", .orange, Date().addingTimeInterval(2.5))
+                    showToast("Attempt #\(a.id) needs review (\(Self.reasonText(a))): hold + if it was a putt")
+                    cardAttempt = a
+                    cardTitle = "Review #\(a.id)"
+                    resultCard = card(for: a, followThrough: nil)
+                case .rejected:
+                    // Every arming cycle that ends without a count says why, briefly.
+                    flash = ("Not counted: \(Self.reasonText(a))", .gray, Date().addingTimeInterval(1.5))
+                case .confirmed:
+                    if aim == .any, let l = a.launchDirection {
+                        anyAimLaunches.append(l)
+                        if anyAimLaunches.count > 15 { anyAimLaunches.removeFirst() }
+                        if !suggestionDismissed, aimSuggestion == nil, anyAimLaunches.count >= Aim.minimumPutts {
+                            aimSuggestion = Aim.medianDirection(anyAimLaunches)
+                        }
+                    }
                 }
+            case .followThroughEnded(let f):
+                followThroughs.append(f)
+                if followThroughs.count > 300 { followThroughs.removeFirst(followThroughs.count - 300) }
+                if let a = cardAttempt, a.id == f.attemptID { resultCard = card(for: a, followThrough: f) }
             }
         }
+        refreshPath(at: out.time)
         if out.mode == .legacy, out.legacyReady { readyCue() }
 
         // The only place an automatic count is added. Idempotent per attempt ID.
@@ -376,6 +567,56 @@ final class CounterViewModel: ObservableObject {
             successHaptic.notificationOccurred(.success)
             if soundOn { AudioServicesPlaySystemSound(1057) }
             countChanged(by: added)
+            if let a = out.confirmedAttempts.last {
+                cardAttempt = a
+                cardTitle = "Putt \(store?.current.putts.count ?? 0)"
+                resultCard = card(for: a, followThrough: nil)
+            }
+        }
+    }
+
+    // MARK: - Result card and reasons
+
+    /// "Putt N · 3° right of aim · tracked 410 px ≈ 35 cm by ball size · speed: not calibrated"
+    private func card(for a: AttemptRecord, followThrough f: FollowThroughRecord?) -> String {
+        var parts = [cardTitle]
+        if let l = a.launchDirection, let lv = viewDirection(fromBuffer: l) {
+            if let av = aimViewVector {
+                parts.append(Self.describe(Aim.signedDegrees(from: av, to: lv), from: "aim"))
+            } else if let axis = Aim.nearestScreenAxis(lv) {
+                parts.append(Self.describe(axis.degrees, from: "screen \(axis.name)"))
+            }
+        }
+        let d = a.address.diameter
+        if let f {
+            let px = f.distanceDiameters * d
+            // A golf ball is 42.67 mm across: the only scale available without calibration.
+            parts.append(String(format: "tracked %.0f px ≈ %.0f cm by ball size", px, f.distanceDiameters * 4.267))
+        } else {
+            parts.append(String(format: "tracked %.0f px so far", a.pathDiameters * d))
+        }
+        parts.append("speed: not calibrated")
+        return parts.joined(separator: " · ")
+    }
+
+    static func reasonText(_ a: AttemptRecord) -> String {
+        switch a.reason {
+        case .offTarget: return a.offAimDegrees.map { "\(Int($0.rounded()))° off aim" } ?? "off aim"
+        case .wrongDirection: return "rolled backwards vs aim"
+        case .adjustment: return "ball adjusted"
+        case .returnedToAddress: return "ball back at address"
+        case .lostAtAddress: return "ball hidden or picked up"
+        case .sizeChange: return "ball lifted"
+        case .reversal: return "rolled back"
+        case .erratic: return "path not straight"
+        case .lostEarly: return "lost right after moving"
+        case .lostDuringTrack: return "lost while rolling"
+        case .timeout: return "too slow to decide"
+        case .cameraMotion: return "phone moved"
+        case .paused: return "paused"
+        case .reset: return "square moved"
+        case .detectorUnavailable: return "detector not ready"
+        default: return a.reason.rawValue
         }
     }
 
@@ -407,8 +648,12 @@ final class CounterViewModel: ObservableObject {
                         "mappingCheck": self.mappingCheck,
                         "visionTrajectory": "\(self.trajectoryConfirmed) of \(self.autoCountsThisRun) counted putts",
                         "aimScreen": self.aim.rawValue,
+                        "aimViewVector": self.aimViewVector.map { String(format: "%.4f,%.4f", $0.x, $0.y) } ?? "any",
+                        "previewRotationDegrees": self.connectionRotation.map { String(format: "%.0f", $0) } ?? "unknown",
+                        "conversionUsed": self.conversionUsed,
                         "fps": String(format: "%.1f", self.stats.fps),
-                        "bufferSize": "\(Int(self.stats.bufferSize.x))x\(Int(self.stats.bufferSize.y))"])
+                        "bufferSize": "\(Int(self.stats.bufferSize.x))x\(Int(self.stats.bufferSize.y))"],
+                followThroughs: self.followThroughs)
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyyMMdd-HHmmss"
             let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -429,6 +674,17 @@ final class CounterViewModel: ObservableObject {
                 self.showToast("Log export failed: \(error.localizedDescription)")
             }
         }
+    }
+
+    var conversionUsed: String { useLayerConversion ? "previewLayer" : "mapping" }
+
+    /// Preview conversion and aim, for the session manifest.
+    var previewRecord: PreviewRecord {
+        PreviewRecord(connectionRotationDegrees: connectionRotation,
+                      mappingRotationDegrees: mapping?.rotationDegrees ?? 90,
+                      mirrored: mapping?.mirrored ?? false, crossCheckDifference: crossCheckDiff,
+                      conversionUsed: conversionUsed, aimSetting: aim.rawValue,
+                      aimView: aimViewVector, aimBuffer: aimBuffer)
     }
 
     static func machineIdentifier() -> String {

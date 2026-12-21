@@ -4,7 +4,7 @@ extension AttemptRecord {
     public static let csvHeader =
         "attempt_id,outcome,reason,estimated_onset_s,first_motion_s,decision_s,decision_latency_s," +
         "forward_diam,path_diam,straightness,observations,confidence,address_x_px,address_y_px," +
-        "address_diameter_px,address_noise_diam,jitter_diam"
+        "address_diameter_px,address_noise_diam,jitter_diam,launch_dx,launch_dy,off_aim_deg"
 
     public var csvRow: String {
         func f(_ v: Double, _ p: Int = 6) -> String { String(format: "%.\(p)f", v) }
@@ -12,7 +12,9 @@ extension AttemptRecord {
                 firstMotionTime.map { f($0) } ?? "", f(decisionTime), f(decisionLatency),
                 f(forwardDiameters, 3), f(pathDiameters, 3), f(straightness, 3), String(observations),
                 f(confidence, 3), f(address.center.x, 2), f(address.center.y, 2), f(address.diameter, 2),
-                f(address.noiseDiameters, 4), f(address.jitterDiameters, 3)].joined(separator: ",")
+                f(address.noiseDiameters, 4), f(address.jitterDiameters, 3),
+                launchDirection.map { f($0.x, 4) } ?? "", launchDirection.map { f($0.y, 4) } ?? "",
+                offAimDegrees.map { f($0, 1) } ?? ""].joined(separator: ",")
     }
 }
 
@@ -23,7 +25,8 @@ public enum EventLogExport {
 
     public static func files(decisions: [DecisionRecord], attempts: [AttemptRecord], ledger: CountLedger,
                              config: ClassifierConfig, mode: CountingMode, target: Vec2?,
-                             appVersion: String, notes: [String: String] = [:]) -> [String: String] {
+                             appVersion: String, notes: [String: String] = [:],
+                             followThroughs: [FollowThroughRecord] = []) -> [String: String] {
         var meta: [String: Any] = [
             "schemaVersion": schemaVersion,
             "appVersion": appVersion,
@@ -48,6 +51,7 @@ public enum EventLogExport {
             "decisions.csv": ([DecisionRecord.csvHeader] + decisions.map(\.csvRow)).joined(separator: "\n") + "\n",
             "attempts.csv": ([AttemptRecord.csvHeader] + attempts.map(\.csvRow)).joined(separator: "\n") + "\n",
             "ledger.csv": ledger.csv(),
+            "tracks.csv": SessionExport.tracksCSV(followThroughs),
             "meta.json": metaJSON + "\n"
         ]
     }

@@ -26,8 +26,20 @@ public struct ClassifierConfig: Codable, Equatable, Sendable {
     public var minTrackObservations = 2
     /// Net displacement / total path length needed to confirm.
     public var minStraightness = 0.7
-    /// With a target arrow set: largest angle between motion and target still counted.
+    /// With a target arrow set: largest angle between motion and target still counted. A roll that
+    /// travels confirmForwardDiameters further off than this is kept as Needs review (never counted,
+    /// never silently dropped), with its angle.
     public var maxOffTargetDegrees = 60.0
+    /// With a target arrow set: motion back toward the golfer by more than this angle is rejected.
+    public var wrongDirectionDegrees = 120.0
+    /// Follow-through (after the decision; display and logging only): the ball is at rest when every
+    /// observation over followStopWindow stays within followStopDiameters of their mean.
+    public var followStopWindow = 0.5
+    public var followStopDiameters = 0.2
+    /// Follow-through ends when the ball is unseen this long (left the tracking area or hidden).
+    public var followLossTimeout = 0.5
+    /// Follow-through never runs longer than this.
+    public var followMaxDuration = 12.0
     /// Faster apparent motion than this between two observations is treated as a detection jump.
     public var maxSpeedDiametersPerSecond = 150.0
     /// Relative diameter change tolerated for the same ball (bigger = lifted toward the camera).

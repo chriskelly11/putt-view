@@ -12,10 +12,12 @@ enum SessionExporter {
     }
 
     static func export(sessionDir: URL?, session: PuttSession, meta: SessionMeta, decisions: [DecisionRecord],
+                       followThroughs: [FollowThroughRecord] = [],
                        completion: @escaping (Result<URL, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let url = try build(sessionDir: sessionDir, session: session, meta: meta, decisions: decisions)
+                let url = try build(sessionDir: sessionDir, session: session, meta: meta, decisions: decisions,
+                                    followThroughs: followThroughs)
                 DispatchQueue.main.async { completion(.success(url)) }
             } catch {
                 DispatchQueue.main.async { completion(.failure(error)) }
@@ -24,7 +26,7 @@ enum SessionExporter {
     }
 
     private static func build(sessionDir: URL?, session: PuttSession, meta: SessionMeta,
-                              decisions: [DecisionRecord]) throws -> URL {
+                              decisions: [DecisionRecord], followThroughs: [FollowThroughRecord]) throws -> URL {
         let fm = FileManager.default
         let stamp: String = {
             let f = DateFormatter()
@@ -67,7 +69,7 @@ enum SessionExporter {
         var files = SessionExport.files(meta: meta, clips: stored.map(\.clip), clipFrames: frames,
                                         segments: Array(segments.values).sorted { $0.id < $1.id },
                                         attempts: attempts, ledger: session.ledger, decisions: decisions,
-                                        extraInventory: inventory)
+                                        extraInventory: inventory, followThroughs: followThroughs)
         // Manifest last, so an interrupted export is detectable (no manifest = incomplete).
         let manifest = files.removeValue(forKey: "manifest.json") ?? "{}"
         for (file, text) in files {

@@ -84,7 +84,7 @@ struct CaptureRun {
                 case .attemptClosed(let a):
                     attempts.append(a)
                     model.attemptClosed(a, intendedBlock: "free", wallTime: f.time)
-                case .ready: break
+                case .ready, .followThroughEnded: break
                 }
             }
             CountingEngine.apply(out, to: &ledger, wallTime: f.time)

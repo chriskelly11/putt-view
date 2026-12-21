@@ -94,9 +94,60 @@ public struct AttemptRecord: Codable, Equatable, Sendable {
     public var confidence: Double
     /// Address point first, then each displaced observation.
     public var track: [TrackPoint]
+    /// Unit direction of the net movement at the decision (address → last observation), buffer
+    /// pixels. Nil if the ball never moved. Used to learn the aim; an observation, not a launch angle.
+    public var launchDirection: Vec2? = nil
+    /// Unsigned angle between that movement and the aim, in degrees. Nil when aim is "any".
+    public var offAimDegrees: Double? = nil
 
     /// Decision latency: how long after estimated onset the decision was made.
     public var decisionLatency: Double { decisionTime - estimatedOnset }
+}
+
+/// Why following a ball after its decision stopped.
+public enum FollowThroughEnd: String, Codable, Sendable {
+    /// The ball came to rest.
+    case stopped
+    /// Not seen for `followLossTimeout`: it left the tracking area or was hidden.
+    case lost
+    /// Followed for `followMaxDuration` without stopping.
+    case timeout
+    /// A new ball armed in the square.
+    case nextBall
+    case cameraMotion
+    case paused
+    case reset
+}
+
+/// The ball followed after its attempt was decided (count already made or not made).
+/// Display and logging only: it never changes the count.
+public struct FollowThroughRecord: Codable, Equatable, Sendable {
+    public var attemptID: Int
+    /// The attempt's outcome at decision time (the follow-through cannot change it).
+    public var outcome: AttemptOutcome
+    public var endReason: FollowThroughEnd
+    public var addressDiameter: Double
+    /// Observed centers: address point first, then every observation through the end.
+    public var raw: [TrackPoint]
+    /// Smoothed estimate at the same times as the displaced raw points: per-axis quadratic in time
+    /// (constant deceleration) fitted over the moving part. An estimate, not an observation.
+    public var fitted: [TrackPoint]
+    /// RMS distance between raw and fitted points, in ball diameters. Nil if too few points to fit.
+    public var fitRMSDiameters: Double?
+    public var launchDirection: Vec2?
+    public var offAimDegrees: Double?
+
+    /// Address → last observed point, in ball diameters.
+    public var distanceDiameters: Double {
+        guard let f = raw.first, let l = raw.last, addressDiameter > 0 else { return 0 }
+        return l.center.distance(to: f.center) / addressDiameter
+    }
+
+    /// First displaced observation → last observation, seconds.
+    public var duration: Double {
+        guard raw.count >= 2 else { return 0 }
+        return raw[raw.count - 1].time - raw[1].time
+    }
 }
 
 public enum ClassifierEvent: Equatable, Sendable {
@@ -106,6 +157,8 @@ public enum ClassifierEvent: Equatable, Sendable {
     case attemptStarted(id: Int, firstMotionTime: Double)
     /// The attempt ended. Only `.confirmed` outcomes change the count.
     case attemptClosed(AttemptRecord)
+    /// Following the ball after its decision ended (display and logging only; never counts).
+    case followThroughEnded(FollowThroughRecord)
 }
 
 /// Decides when a ball placed in the square was putted, from timestamped observations only.
@@ -128,6 +181,9 @@ public final class StrokeClassifier {
     public private(set) var currentBall: BallCandidate?
     /// The current candidate's track (address point first).
     public private(set) var track: [TrackPoint] = []
+    /// The ball being followed after its decision (address point first); empty when none.
+    public var followTrack: [TrackPoint] { follow?.points ?? [] }
+    public var followAttemptID: Int? { follow?.id }
     public var nextAttemptID: Int
     public let log: DecisionLog
 
@@ -141,6 +197,17 @@ public final class StrokeClassifier {
     private var firstMotionTime: Double?
     private var maxForward: Double = 0
     private var lastTime: Double = 0
+
+    private struct Follow {
+        var id: Int
+        var outcome: AttemptOutcome
+        var diameter: Double
+        var points: [TrackPoint]
+        var started: Double
+        var launch: Vec2?
+        var offAim: Double?
+    }
+    private var follow: Follow?
 
     public init(config: ClassifierConfig = ClassifierConfig(), target: Vec2? = nil,
                 nextAttemptID: Int = 1, logCapacity: Int = 2000) {
@@ -167,6 +234,7 @@ public final class StrokeClassifier {
     public func setPaused(_ paused: Bool, at t: Double) -> [ClassifierEvent] {
         var events: [ClassifierEvent] = []
         if paused, state != .paused {
+            endFollow(.paused, at: t, &events)
             if state == .candidate { closeAttempt(.rejected, .paused, at: t, &events) }
             transition(to: .paused, at: t, reason: .paused)
             currentBall = nil
@@ -180,6 +248,7 @@ public final class StrokeClassifier {
     @discardableResult
     public func reset(at t: Double) -> [ClassifierEvent] {
         var events: [ClassifierEvent] = []
+        endFollow(.reset, at: t, &events)
         if state == .candidate { closeAttempt(.rejected, .reset, at: t, &events) }
         if state != .paused && state != .search { transition(to: .search, at: t, reason: .reset) }
         address = nil
@@ -197,14 +266,18 @@ public final class StrokeClassifier {
 
         switch obs.status {
         case .cameraMoving:
+            endFollow(.cameraMotion, at: t, &events)
             abort(reason: .cameraMotion, at: t, &events)
             return events
         case .unavailable:
+            endFollow(.reset, at: t, &events)
             abort(reason: .detectorUnavailable, at: t, &events)
             return events
         case .ok:
             break
         }
+        // Follow the last decided ball first, so a new arming on this frame ends it afterwards.
+        stepFollow(obs, &events)
 
         switch state {
         case .search: stepSearch(obs, &events)
@@ -301,6 +374,7 @@ public final class StrokeClassifier {
         let noise = (ms.reduce(0, +) / Double(max(1, ms.count))).squareRoot() / d
         let jitter = min(config.maxJitterDiameters, max(config.minJitterDiameters, config.noiseMultiplier * noise))
         let a = Address(center: c, diameter: d, noiseDiameters: noise, jitterDiameters: jitter, armedAt: t)
+        endFollow(.nextBall, at: t, &events)
         address = a
         lastSeen = t
         lastAddressTime = t
@@ -432,31 +506,31 @@ public final class StrokeClassifier {
         let displaced = track.count - 1
         let confirmD = config.confirmForwardDiameters
 
-        if target != nil, m.forward < -max(a.jitterDiameters, 0.5) {
+        // Backwards (more than wrongDirectionDegrees from the aim, e.g. dragged back): not a putt.
+        if target != nil, m.forward < -max(a.jitterDiameters, 0.5),
+           (m.angleDegrees ?? 180) >= config.wrongDirectionDegrees {
             rejectAndResettle(.wrongDirection, obs, &events)
+            return
+        }
+        // Rolled a real distance but well off the aim: never a silent reject. Kept for review
+        // (not counted) with its angle, so a wrong aim setting shows up instead of hiding putts.
+        if let angle = m.angleDegrees, angle > config.maxOffTargetDegrees, m.net >= confirmD {
+            if displaced >= config.minTrackObservations {
+                decide(.needsReview, .offTarget, at: t, &events)
+            }
             return
         }
         if maxForward > a.jitterDiameters, maxForward - m.forward > max(a.jitterDiameters, 0.5), m.forward < confirmD {
             rejectAndResettle(.reversal, obs, &events)
             return
         }
-        if m.forward >= confirmD {
-            if let angle = m.angleDegrees, angle > config.maxOffTargetDegrees {
-                rejectAndResettle(.offTarget, obs, &events)
-                return
+        if m.forward >= confirmD, displaced >= config.minTrackObservations {
+            if m.straightness >= config.minStraightness {
+                decide(.confirmed, .confirmed, at: t, &events)
+            } else {
+                decide(.needsReview, .erratic, at: t, &events)
             }
-            if displaced >= config.minTrackObservations {
-                if m.straightness >= config.minStraightness {
-                    closeAttempt(.confirmed, .confirmed, at: t, &events)
-                    transition(to: .waitReset, at: t, reason: .confirmed, attemptID: nil)
-                    address = nil
-                } else {
-                    closeAttempt(.needsReview, .erratic, at: t, &events)
-                    transition(to: .search, at: t, reason: .erratic)
-                    address = nil
-                }
-                return
-            }
+            return
         }
 
         // Stopped short of confirmation: an adjustment. Re-settle where it stopped.
@@ -471,6 +545,73 @@ public final class StrokeClassifier {
                 beginSettling(pts, outsideAllowed: true, at: t, reason: .adjustment)
             }
         }
+    }
+
+    /// Close a stroke-like attempt and keep following the ball (display and logging only).
+    private func decide(_ outcome: AttemptOutcome, _ reason: DecisionReason, at t: Double,
+                        _ events: inout [ClassifierEvent]) {
+        guard let a = address else { return }
+        let kept = track
+        guard let record = closeAttempt(outcome, reason, at: t, &events) else { return }
+        if outcome == .confirmed {
+            transition(to: .waitReset, at: t, reason: reason, attemptID: nil)
+        } else {
+            transition(to: .search, at: t, reason: reason)
+        }
+        address = nil
+        endFollow(.nextBall, at: t, &events)
+        follow = Follow(id: record.id, outcome: outcome, diameter: a.diameter, points: kept, started: t,
+                        launch: record.launchDirection, offAim: record.offAimDegrees)
+    }
+
+    // MARK: - Follow-through (after the decision; never changes the count)
+
+    private func stepFollow(_ obs: FrameObservation, _ events: inout [ClassifierEvent]) {
+        guard var f = follow, let last = f.points.last else { return }
+        let t = obs.time
+        let d = f.diameter
+        let dt = max(0, t - last.time)
+        var velocity = Vec2.zero
+        if f.points.count >= 2 {
+            let prev = f.points[f.points.count - 2]
+            let pdt = last.time - prev.time
+            if pdt > 0 { velocity = (last.center - prev.center) / pdt }
+        }
+        let predicted = last.center + velocity * dt
+        let gate = 1.5 * d + 0.5 * velocity.length * dt
+        let maxStep = config.maxSpeedDiametersPerSecond * d * max(dt, 1.0 / 1000)
+        let nearest = obs.candidates
+            .filter { abs($0.diameter / d - 1) <= config.diameterTolerance }
+            .filter { $0.center.distance(to: predicted) <= gate && $0.center.distance(to: last.center) <= maxStep }
+            .min { $0.center.distance(to: predicted) < $1.center.distance(to: predicted) }
+        if let b = nearest {
+            f.points.append(TrackPoint(time: t, center: b.center, diameter: b.diameter))
+            follow = f
+            // At rest: every point of the last followStopWindow within followStopDiameters of their mean.
+            let recent = f.points.dropFirst().filter { t - $0.time <= config.followStopWindow + 1e-6 }
+            if let oldest = recent.first, t - oldest.time >= config.followStopWindow * 0.8, recent.count >= 3 {
+                let n = Double(recent.count)
+                let c = Vec2(recent.map(\.center.x).reduce(0, +) / n, recent.map(\.center.y).reduce(0, +) / n)
+                if (recent.map { $0.center.distance(to: c) }.max() ?? 0) / d <= config.followStopDiameters {
+                    endFollow(.stopped, at: t, &events)
+                    return
+                }
+            }
+        } else if t - last.time > config.followLossTimeout {
+            endFollow(.lost, at: t, &events)
+            return
+        }
+        if t - f.started > config.followMaxDuration { endFollow(.timeout, at: t, &events) }
+    }
+
+    private func endFollow(_ reason: FollowThroughEnd, at t: Double, _ events: inout [ClassifierEvent]) {
+        guard let f = follow else { return }
+        follow = nil
+        let fit = TrackFit.quadratic(f.points, diameter: f.diameter, restDiameters: config.followStopDiameters)
+        events.append(.followThroughEnded(FollowThroughRecord(
+            attemptID: f.id, outcome: f.outcome, endReason: reason, addressDiameter: f.diameter,
+            raw: f.points, fitted: fit.points, fitRMSDiameters: fit.rmsDiameters,
+            launchDirection: f.launch, offAimDegrees: f.offAim)))
     }
 
     /// Reject the attempt; if the ball is visible, settle wherever it is now.
@@ -495,6 +636,7 @@ public final class StrokeClassifier {
         var path: Double
         var straightness: Double
         var angleDegrees: Double?
+        var direction: Vec2?
     }
 
     private func metrics(_ a: Address) -> Metrics {
@@ -515,7 +657,8 @@ public final class StrokeClassifier {
                 angle = acos(max(-1, min(1, dir.dot(tgt)))) * 180 / Double.pi
             }
         }
-        return Metrics(net: net, forward: forward, path: path, straightness: straight, angleDegrees: angle)
+        return Metrics(net: net, forward: forward, path: path, straightness: straight, angleDegrees: angle,
+                       direction: netV.normalized)
     }
 
     /// Onset estimate: back-extrapolate the first displaced observations to zero displacement,
@@ -547,9 +690,10 @@ public final class StrokeClassifier {
         return (t0 + p1.time) / 2
     }
 
+    @discardableResult
     private func closeAttempt(_ outcome: AttemptOutcome, _ reason: DecisionReason, at t: Double,
-                              _ events: inout [ClassifierEvent]) {
-        guard let id = attemptID, let a = address else { return }
+                              _ events: inout [ClassifierEvent]) -> AttemptRecord? {
+        guard let id = attemptID, let a = address else { return nil }
         let m = metrics(a)
         let obsCount = max(0, track.count - 1)
         let sizeDev = track.dropFirst().map { abs($0.diameter / a.diameter - 1) }.max() ?? 0
@@ -559,13 +703,15 @@ public final class StrokeClassifier {
                                    estimatedOnset: estimateOnset(a), firstMotionTime: firstMotionTime,
                                    decisionTime: t, forwardDiameters: m.forward, pathDiameters: m.path,
                                    straightness: m.straightness, observations: obsCount,
-                                   confidence: conf, track: track)
+                                   confidence: conf, track: track,
+                                   launchDirection: obsCount > 0 ? m.direction : nil, offAimDegrees: m.angleDegrees)
         events.append(.attemptClosed(record))
         log.append(DecisionRecord(time: t, from: state, to: state, attemptID: id, confidence: conf,
                                   movementDiameters: m.forward, reason: reason))
         attemptID = nil
         firstMotionTime = nil
         track = []
+        return record
     }
 
     private func transition(to s: ClassifierState, at t: Double, reason: DecisionReason,

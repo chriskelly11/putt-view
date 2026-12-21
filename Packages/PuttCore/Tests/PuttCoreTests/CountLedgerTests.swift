@@ -90,7 +90,7 @@ final class EventLogExportTests: XCTestCase {
         let (r, cls) = runClassifier(b.frames)
         let files = EventLogExport.files(decisions: cls.log.records, attempts: r.attempts, ledger: r.ledger,
                                          config: cls.config, mode: .classifier, target: cls.target, appVersion: "test")
-        XCTAssertEqual(Set(files.keys), ["decisions.csv", "attempts.csv", "ledger.csv", "meta.json"])
+        XCTAssertEqual(Set(files.keys), ["decisions.csv", "attempts.csv", "ledger.csv", "tracks.csv", "meta.json"])
         let attemptLines = files["attempts.csv"]!.split(separator: "\n")
         XCTAssertEqual(attemptLines.count, 1 + r.attempts.count)
         XCTAssertTrue(files["attempts.csv"]!.contains(",adjustment,"))
