@@ -118,5 +118,8 @@ powershell -ExecutionPolicy Bypass -File tools\Verify-PuttSession.ps1 -Path <Put
 ```
 Build and test commands: `replay/README.md`.
 
+## Build, install, test
+Steps for building, sideloading with Sideloadly and the phone test checklist are in `README.md`. Update them whenever the branch, workflow or checklist changes.
+
 ## Next ticket
 Chris's physical tests (A, then B), then v0.4: compare modes and references on real sessions. PV-039 (markerless vs three markers) is deferred to the next research session.

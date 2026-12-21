@@ -13,28 +13,81 @@ A native iOS putting simulator that uses the iPhone camera. It's built in phases
 
 ## How the build works (no Mac needed)
 
-1. Edit the Swift code on your PC (VS Code works) and push to `main`.
-2. GitHub Actions runs on a cloud Mac. It generates the Xcode project from `project.yml` with XcodeGen, compiles a real iPhone build with Xcode, and uploads `PuttingSim-unsigned.ipa`.
-3. On your PC, Sideloadly signs the IPA with a free Apple ID and installs it on the iPhone over USB.
+1. Code is edited on the PC and pushed to GitHub.
+2. GitHub Actions (`.github/workflows/build.yml`) runs on a cloud Mac. It generates the Xcode project from `project.yml` with XcodeGen, compiles an unsigned iPhone build, and uploads it as the artifact **PuttingSim-unsigned-ipa**. The same workflow also runs the Swift tests (`test-core`) and the Windows/Linux C++ replay tests (`replay-cpp`).
+3. On the PC, Sideloadly signs the IPA with a free Apple ID and installs it over USB.
 
 There's no `.xcodeproj` in the repo; it's generated from `project.yml` on every build.
 
+**When does a build run?** Automatically on every push to `main`. Any other branch (currently `feature/v0.3-research-alpha`) builds only when started by hand:
+
+```powershell
+gh workflow run build.yml --repo chriskelly11/putt-view --ref feature/v0.3-research-alpha
+```
+
+Check on it (or open GitHub → Actions):
+
+```powershell
+gh run list --repo chriskelly11/putt-view --workflow build.yml --limit 5
+```
+
+Use only a run whose four jobs are all green: build, test-core, and the two replay-cpp jobs.
+
 ## Install on your iPhone (free Apple ID)
 
-One-time setup on the PC:
+### One-time setup on the PC
 
-1. Install Apple's device drivers: install **iTunes for Windows** from apple.com (not the Microsoft Store version), or **Apple Devices** from the Microsoft Store. Plug in the iPhone and tap **Trust** on the phone.
+1. Install Apple's device drivers: **iTunes for Windows** from apple.com (not the Microsoft Store version), or **Apple Devices** from the Microsoft Store. Plug in the iPhone and tap **Trust** on the phone.
 2. Install **Sideloadly** from https://sideloadly.io.
-3. Create a separate free Apple ID for signing (recommended, so your main one isn't entered into a third-party tool).
+3. Install the GitHub CLI and sign in once: `winget install GitHub.cli`, then `gh auth login`. (Optional; the GitHub website works too.)
+4. Use a separate free Apple ID for signing (recommended, so your main one isn't entered into a third-party tool).
 
-Each time there's a new build:
+### Each new build
 
-1. On GitHub: **Actions** → latest green run → download **PuttingSim-unsigned-ipa** and unzip it to get `PuttingSim-unsigned.ipa`.
-2. Open Sideloadly, pick your iPhone, drag the IPA in, enter the signing Apple ID, and click **Start**.
+1. Download the IPA from the latest green run of the branch you're testing. In PowerShell:
+
+   ```powershell
+   $branch = "feature/v0.3-research-alpha"
+   $id = gh run list --repo chriskelly11/putt-view --workflow build.yml --branch $branch --status success --limit 1 --json databaseId --jq '.[0].databaseId'
+   $dest = "$env:USERPROFILE\Downloads\putt-ipa-$id"
+   gh run download $id --repo chriskelly11/putt-view -n PuttingSim-unsigned-ipa -D $dest
+   explorer $dest
+   ```
+
+   Without the CLI: GitHub → **Actions** → the latest green run for the branch → **Artifacts** → **PuttingSim-unsigned-ipa**, then unzip it. Either way you get `PuttingSim-unsigned.ipa`.
+2. Open Sideloadly, pick the iPhone, drag in `PuttingSim-unsigned.ipa`, enter the signing Apple ID and click **Start**. Installing over the existing app keeps its sessions, because the bundle ID (`com.chriskelly.puttingsim`) never changes.
 3. First install only, on the iPhone:
    - Settings → General → VPN & Device Management → tap the Apple ID → **Trust**.
    - If asked, turn on Settings → Privacy & Security → **Developer Mode** and restart.
-4. Free signing expires after 7 days. Re-run Sideloadly with the same IPA and Apple ID to renew it. Don't delete the app first, or you'll lose its saved sessions.
+4. Open **Putt Counter** and allow camera access. The app version is recorded in `manifest.json` (research export) and `meta.json` (event log).
+5. Free signing expires after 7 days. To renew, run Sideloadly again with the same IPA and Apple ID. Don't delete the app first, or you'll lose its saved sessions and clips.
+
+**Rollback:** install the IPA from an older green run (a `main` run for v0.2, baseline `261ee40`). Inside the app, More → Counting → **v0.2 fallback** switches back to the old counter without reinstalling.
+
+## Testing a build on the phone
+
+Do these in order and report the results (the current checklist and known risks are in `docs/PUTTING-STATUS.md`). Write down misses and extra counts separately: a correct net total alone is not a pass.
+
+**1. Counting (research recording off)**
+- Square corners and the cyan ball circle line up on the real ball. Open **ⓘ** and check the mapping line is well under 2%.
+- 10 adjustments before **Ready**, 10 after Ready, 10 pickups, 10 practice strokes: target 0 counts.
+- 10 soft, 10 medium, 10 firm putts, including some started off-line: target 30 counts, no double count when the ball comes back.
+- Note the fps shown in ⓘ. More → **Export event log** and send the files.
+
+**2. Research clips and export**
+- More → **Setup** → pick a mode → **Apply**, and turn on **Record research clips**. Wait for **REC** in the top bar.
+- Putt 3 times, then More → **End & export**. The ZIP lands in Files → On My iPhone → Putt Counter → exports. AirDrop or copy it to the PC.
+- On the PC, from the repo folder:
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tools\Verify-PuttSession.ps1 -Path "$env:USERPROFILE\Downloads\PuttSession-<stamp>.zip" -Decode
+  ```
+
+  `-Decode` needs ffmpeg (`winget install Gyan.FFmpeg`). Look for `RESULT: PASS`, then open the first, middle and last clip's segments.
+- If those look right: 20 consecutive hands-free putts on the best stable mode. Target 20 matching, playable clips with the club and ball visible before and after. Test **Save recent attempt** separately.
+- Record the device, phone height, framing, selected vs delivered fps, any failures and the verifier result.
+
+**3. Replay on Windows (optional)**: see `replay/README.md`.
 
 ## Phase 1: using the putt counter (v0.3)
 
