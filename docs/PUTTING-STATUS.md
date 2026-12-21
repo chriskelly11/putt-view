@@ -11,6 +11,7 @@ Read this first on resume, then only the relevant ticket in `docs/Putting-v0.3-C
 | Checkpoint A | tested SHA `3c4ed8f` (CI run 50717221047) |
 | Checkpoint B | tested SHA `62e0a64` (CI run 50719705102) |
 | Checkpoint C | tested SHA `444951b` (CI run 50721859621) |
+| v0.4 field fixes | branch `feature/v0.4-field-fixes` (from v0.3, not merged); see "v0.4 field fixes" below |
 
 ## Checkpoint A: count bug fix + camera-first overlay
 
@@ -95,6 +96,39 @@ Covered synthetic scenarios: key sequence (place → Ready → nudge → Ready �
 Sample replay of `session_basic` from the Windows runner: attempt 1 → 2.0000 m/s +0.00°; 2/3 (mirrored) → 1.5000 m/s, +5.00° and −5.00°; 4 (jittered 120 fps) → 2.0000 flagged irregular_timing; 5 → duplicate dropped; 6 → rejected too_few_samples; 7 → rejected no_clip_frames.
 
 **Resume point / next for C:** replay a real B export once Chris has one (run the verifier first). Add a measured `calibration.json` (tape or a known mark on the mat) and keep each `results.csv` as the next baseline. The Swift bridge, buffer ownership and parity gate are in `docs/replay-bridge.md`; nothing is integrated into iOS.
+
+## v0.4 field fixes (branch `feature/v0.4-field-fixes`)
+
+**Field report (Chris, Duo then 17 Pro Max):** with the aim arrow set, putts often showed Ready but never counted; with aim = any, counting was accurate. The cyan path line flashed for a split second or not at all. Mounts differ (long side across vs along the mat), so no orientation may be assumed.
+
+**Cause found in code (not yet confirmed on device logs):** `pushTarget()` converted the screen aim with `PreviewMapping` hardcoded to 90°, while the square used the preview layer's conversion whenever the cross-check failed. A rotated aim makes a real putt's forward progress ≈ 0 (a quarter turn) or negative, so it never reaches the confirmation distance: Ready, then no count. The path line was drawn from the candidate track, which is cleared at confirmation (~1.25 diameters), and stats only reach the UI at ~10 Hz.
+
+**What changed**
+- Aim: one conversion path. Rotation and mirroring come from the preview connection (`videoRotationAngle`, `isVideoMirrored`); the screen aim is converted through the same point conversion as the square (two points from the square's center), so it follows the layer fallback too. The ball marker, live track, path and learned arrow use the same helpers.
+- Auto-aim: aim defaults to any. After 3 confirmed putts with aim = any, the app offers the median launch direction (buffer space): Use it / Flip / Not now; More → Clear learned aim. The learned arrow is drawn through the same conversion.
+- Off-aim: a roll more than `maxOffTargetDegrees` (60°) off the aim that travels the confirmation distance is **Needs review** with its angle (`offTarget`), never a silent reject. Backwards (≥ `wrongDirectionDegrees`, 120°) is still a reject.
+- Follow-through: after a confirmed or needs-review decision the classifier keeps following the ball until it stops, is lost (left the tracking area, which is the square plus two square-widths, not the whole frame), times out (12 s) or the next ball arms. Display and logging only; it cannot change the count (`CountingEngine.apply` only reads confirmed attempts). `tracks.csv` holds raw observations and a fitted estimate (per-axis quadratic in time over the moving part; rest points get the observed rest position) with the fit RMS.
+- Path: persists with a start dot and end arrow until the next Ready; fades over 5 s after the follow-through ends if no new ball arms. Result card: Putt N · direction vs aim (or vs the nearest screen axis when aim is any) · tracked px and ≈ cm by ball size (42.67 mm; an estimate, not a calibration) · speed: not calibrated.
+- Status always says why: Not counted: <reason> for 1.5 s on rejects, Needs review: <reason> for 2.5 s.
+- Export: `manifest.json` `session.preview` holds connection rotation, mapping rotation, mirroring, cross-check difference, conversion used, aim setting and aim in view and buffer space (device model and selected/delivered fps were already there). `attempts.csv` gains `launch_dx, launch_dy, off_aim_deg`. The quick event log also gets `tracks.csv`.
+- Replay parity: the replay library reads only `session.geometry.targetDirectionBuffer` (unchanged) and the frames/events schema (unchanged), so no fixture change was needed.
+
+**Evidence**
+| Kind | Result |
+| --- | --- |
+| CI `swift test` (PuttCore) | see the handoff for the run on the branch head. 16 new tests in `FieldFixTests`: square/marker/track/aim agreement at 0/90/180/270 × mirrored, a putt at every rotation and aim counting (30 and 120 fps), the same putt with the aim a quarter turn off → Needs review at ~90°, 75° and 100° off → Needs review with angle, 40° → counted, 170° → rejected, follow-through to rest / lost / next ball, path persistence and 5 s fade, rejected attempts not replacing the path, median aim with an outlier, nearest screen axis, quadratic fit, tracks.csv + preview record export through the verifier. All 53 earlier tests unchanged and passing. |
+| CI iPhone build | succeeded (unsigned IPA). |
+| Physical device | **Pending.** Nothing in v0.4 has run on a phone. |
+
+**Known risks**
+- A deliberate sideways reposition of more than 1¼ ball widths with an aim set now shows as Needs review (offTarget) instead of a silent adjustment. Watch for this in block 2.
+- Follow-through ends at the tracking area's edge, so long putts are only tracked within about 2 square-widths of the square.
+- The ≈ cm figure assumes the ball's apparent diameter at address; it is not a camera calibration.
+
+**Device checks (Chris)**
+- Mapping line in ⓘ and the new "Preview rotation … · conversion …" line, with the phone along the mat.
+- 10 putts on aim = any, accept the offer, then 10 putts on the learned aim: target 20 counts, no Needs review on straight putts.
+- Path visible until the next Ready; card numbers plausible.
 
 ## Data schema
 **Checkpoint A event log (More → Export event log), schemaVersion 1**
