@@ -113,6 +113,7 @@ public struct CaptureCounts: Equatable, Sendable {
     public var incomplete = 0
     public var failed = 0
     public var pending = 0
+    public init() {}
 }
 
 /// Bookkeeping for automatic research clips (PV-033), independent of AVFoundation so it can be
