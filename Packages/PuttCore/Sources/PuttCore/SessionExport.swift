@@ -16,11 +16,14 @@ public struct SessionMeta: Codable, Equatable, Sendable {
     public var geometry: SetupGeometry
     public var thermal: ThermalSummary
     public var practice: String
+    /// Free-form environment notes (memory trend, processing stride, ...), all optional.
+    public var notes: [String: String] = [:]
 
     public init(sessionID: String, startWall: Double, endWall: Double?, appVersion: String,
                 deviceModelIdentifier: String, systemVersion: String, countingMode: String,
                 classifierConfig: ClassifierConfig, captureConfig: CaptureConfig, camera: CameraDescription,
-                geometry: SetupGeometry, thermal: ThermalSummary, practice: String) {
+                geometry: SetupGeometry, thermal: ThermalSummary, practice: String, notes: [String: String] = [:]) {
+        self.notes = notes
         self.sessionID = sessionID
         self.startWall = startWall
         self.endWall = endWall

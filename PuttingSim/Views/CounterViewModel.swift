@@ -73,6 +73,45 @@ final class CounterViewModel: ObservableObject {
     @Published var showShare = false
     @Published var drawerOpen = false
 
+    // MARK: Research capture and setup (checkpoint B)
+    @Published var research = ResearchStatus()
+    /// Opt-in. Off by default; counting never depends on it.
+    @Published var researchEnabled = UserDefaults.standard.bool(forKey: "researchEnabled") {
+        didSet {
+            UserDefaults.standard.set(researchEnabled, forKey: "researchEnabled")
+            if researchEnabled { startResearchIfEnabled() } else { camera.stopResearch(reason: "research mode turned off", endSession: false) }
+        }
+    }
+    /// Diagnostic mode: also keep rejected-candidate clips (under a storage cap). Applies to new research runs.
+    @Published var retainRejected = UserDefaults.standard.bool(forKey: "retainRejected") {
+        didSet { UserDefaults.standard.set(retainRejected, forKey: "retainRejected") }
+    }
+    @Published var spokenPrompts = UserDefaults.standard.bool(forKey: "spokenPrompts") {
+        didSet {
+            UserDefaults.standard.set(spokenPrompts, forKey: "spokenPrompts")
+            coach.enabled = spokenPrompts
+        }
+    }
+    @Published var practicePlan = PracticePlan.free
+    @Published var geometry: SetupGeometry = {
+        guard let d = UserDefaults.standard.data(forKey: "geometry"),
+              let g = try? JSONDecoder().decode(SetupGeometry.self, from: d) else { return SetupGeometry() }
+        return g
+    }() {
+        didSet { if let d = try? JSONEncoder().encode(geometry) { UserDefaults.standard.set(d, forKey: "geometry") } }
+    }
+    @Published var captureOptions: [CaptureModeOption] = []
+    @Published var activeModeID = CaptureMode.knownWorking.id
+    @Published var modeMessage: String?
+    @Published var showFrameGuides = false
+    @Published var exportInProgress = false
+    let coach = SpeechCoach()
+    var thermalState = ProcessInfo.processInfo.thermalState
+    var thermalSince = Date()
+    var thermalSeconds: [String: Double] = [:]
+    var worstThermal = ProcessInfo.ThermalState.nominal
+    var memorySamplesMB: [Double] = []
+
     /// Layout inputs, set by the view.
     @Published var viewSize: CGSize = .zero
     @Published var safeInsets = LayoutInsets()
@@ -85,7 +124,7 @@ final class CounterViewModel: ObservableObject {
     private var started = false
     private var useLayerConversion = false
     private var zonePushedWithMapping = false
-    private var flash: (text: String, color: Color, until: Date)?
+    var flash: (text: String, color: Color, until: Date)?
     private let successHaptic = UINotificationFeedbackGenerator()
     private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
 
@@ -142,6 +181,12 @@ final class CounterViewModel: ObservableObject {
         }
         camera.setMode(mode)
         if let s = store { camera.setNextAttemptID(s.nextAttemptID) }
+        camera.onResearch = { [weak self] s in self?.researchUpdated(s) }
+        coach.enabled = spokenPrompts
+        practicePlan = store?.current.practice == "guided" ? .guided : .free
+        camera.setIntendedBlock(practicePlan.currentBlockName)
+        startThermalTracking()
+        startResearchIfEnabled()
 
         UIApplication.shared.isIdleTimerDisabled = true
 
@@ -190,6 +235,7 @@ final class CounterViewModel: ObservableObject {
         }
         zonePushedWithMapping = true
         camera.setZone(use)
+        geometry.squareNormalized = Rect(use)
         pushTarget()
     }
 
@@ -209,18 +255,26 @@ final class CounterViewModel: ObservableObject {
         showToast(paused ? "Counting paused" : "Counting resumed")
     }
 
-    func addManual(reason: String) {
-        let id = reason.hasPrefix("Needs-review") ? lastNeedsReviewID : nil
+    func addManual(reason: String, attemptID: Int? = nil) {
+        let id = attemptID ?? (reason.hasPrefix("Needs-review") ? lastNeedsReviewID : nil)
         store?.addManual(reason: reason, attemptID: id)
-        if id != nil { lastNeedsReviewID = nil }
+        if id != nil, id == lastNeedsReviewID { lastNeedsReviewID = nil }
+        countChanged(by: 1)
     }
 
-    func removeManual(reason: String) {
-        store?.removeManual(reason: reason, attemptID: store?.current.ledger.lastUncorrectedAutoID)
+    func removeManual(reason: String, attemptID: Int? = nil) {
+        let before = store?.current.putts.count ?? 0
+        store?.removeManual(reason: reason, attemptID: attemptID ?? store?.current.ledger.lastUncorrectedAutoID)
+        if (store?.current.putts.count ?? 0) < before { countChanged(by: -1) }
     }
 
     func newSession() {
+        camera.stopResearch(reason: "new session", endSession: true)
         store?.endSession()
+        store?.setPractice(practicePlan.isFree ? "free" : "guided")
+        practicePlan = practicePlan.isFree ? .free : .guided
+        camera.setIntendedBlock(practicePlan.currentBlockName)
+        startResearchIfEnabled()
         recentAttempts = []
         needsReviewCount = 0
         lastNeedsReviewID = nil
@@ -292,11 +346,15 @@ final class CounterViewModel: ObservableObject {
         for e in out.events {
             switch e {
             case .ready:
-                if out.mode == .classifier { readyCue() }
+                if out.mode == .classifier {
+                    readyCue()
+                    coach.say("Ready")
+                }
             case .attemptStarted(let id, _):
                 store?.noteAttemptID(id)
             case .attemptClosed(let a):
                 store?.noteAttemptID(a.id)
+                store?.recordAttempt(a, block: practicePlan.currentBlockName)
                 recentAttempts.append(a)
                 if recentAttempts.count > 300 { recentAttempts.removeFirst(recentAttempts.count - 300) }
                 if a.outcome == .needsReview, out.mode == .classifier {
@@ -317,6 +375,7 @@ final class CounterViewModel: ObservableObject {
             flash = ("Counted", .blue, Date().addingTimeInterval(0.8))
             successHaptic.notificationOccurred(.success)
             if soundOn { AudioServicesPlaySystemSound(1057) }
+            countChanged(by: added)
         }
     }
 

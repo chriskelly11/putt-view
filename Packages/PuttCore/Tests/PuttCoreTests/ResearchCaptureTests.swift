@@ -359,8 +359,15 @@ final class ResearchCaptureTests: XCTestCase {
         XCTAssertFalse(SessionExportVerifier.verify(files: dupEvents, presentFiles: present).ok)
 
         var badTime = files
-        badTime["frames.csv"] = files["frames.csv"]!.replacingOccurrences(of: ",1000000000,", with: ",999999999,")
+        badTime["frames.csv"] = files["frames.csv"]!.replacingOccurrences(of: ",1000000000,", with: ",600,")
         XCTAssertFalse(SessionExportVerifier.verify(files: badTime, presentFiles: present).ok)
+
+        // Out-of-order frames are caught.
+        var frameLines = files["frames.csv"]!.split(separator: "\n").map(String.init)
+        frameLines.swapAt(1, 2)
+        var swapped = files
+        swapped["frames.csv"] = frameLines.joined(separator: "\n") + "\n"
+        XCTAssertFalse(SessionExportVerifier.verify(files: swapped, presentFiles: present).ok)
 
         var interrupted = files
         interrupted["manifest.json"] = nil                   // export interrupted before the manifest was written

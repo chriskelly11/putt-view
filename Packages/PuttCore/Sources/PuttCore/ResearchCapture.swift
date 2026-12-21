@@ -247,6 +247,14 @@ public final class ResearchCaptureModel {
     @discardableResult
     public func finish(reason: String) -> [ClipRecord] {
         finished = true
+        return resolvePending(reason: reason)
+    }
+
+    /// Interruption (app backgrounded, camera interrupted, recording stopped for storage) without
+    /// ending the session: pending clips are resolved with what exists; later clips work normally.
+    @discardableResult
+    public func resolvePending(reason: String) -> [ClipRecord] {
+        pins.removeAll()
         for i in segments.indices where segments[i].status == .open {
             segments[i].status = .failed
             segments[i].failureReason = "not finalized: \(reason)"

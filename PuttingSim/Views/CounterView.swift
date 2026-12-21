@@ -10,6 +10,10 @@ struct CounterView: View {
     @EnvironmentObject private var store: SessionStore
     @StateObject private var viewModel = CounterViewModel()
     @State private var showHistory = false
+    @State private var showSetup = false
+    @State private var showReview = false
+    @State private var confirmEnd = false
+    @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .body) private var barThickness: CGFloat = 64
 
     var body: some View {
@@ -18,6 +22,14 @@ struct CounterView: View {
             ZStack(alignment: .topLeading) {
                 CameraPreview(viewModel: viewModel)
                 ZoneOverlay(viewModel: viewModel)
+                if viewModel.showFrameGuides, let roi = viewModel.roiViewRect {
+                    Rectangle()
+                        .stroke(.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [8, 6]))
+                        .frame(width: roi.width, height: roi.height)
+                        .position(x: roi.midX, y: roi.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
 
                 statusBar(plan)
                     .frame(width: plan.statusBar.width, height: plan.statusBar.height)
@@ -84,6 +96,28 @@ struct CounterView: View {
         .sheet(isPresented: $viewModel.showShare) {
             ActivityView(items: viewModel.exportURLs)
         }
+        .sheet(isPresented: $showSetup) {
+            SetupView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $showReview) {
+            ReviewView(viewModel: viewModel).environmentObject(store)
+        }
+        .confirmationDialog("End this session and export it?", isPresented: $confirmEnd, titleVisibility: .visible) {
+            Button("End & export") { viewModel.endAndExport() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Clips are finished, packed into one ZIP in Files > Putt Counter > exports, and a new session starts.")
+        }
+        .onChange(of: scenePhase) { _, phase in viewModel.scenePhaseChanged(phase) }
+    }
+
+    private var recColor: Color {
+        switch viewModel.research.health {
+        case .recording: return .red
+        case .warmingUp: return .orange
+        case .storageLow, .failed: return .yellow
+        case .off: return .gray
+        }
     }
 
     // MARK: - Bars
@@ -114,12 +148,20 @@ struct CounterView: View {
 
             Spacer(minLength: 4)
 
-            Text("REC off")
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(.gray.opacity(0.35), in: Capsule())
-                .accessibilityLabel("Research recording off")
+            VStack(spacing: 2) {
+                Text(viewModel.research.health.label)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(recColor.opacity(0.35), in: Capsule())
+                if let p = viewModel.practiceLabel {
+                    Text(p).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Research: \(viewModel.research.health.label)\(viewModel.practiceLabel.map { ", block \($0)" } ?? "")")
 
             VStack(spacing: -2) {
                 Text("\(store.current.putts.count)")
@@ -169,6 +211,14 @@ struct CounterView: View {
 
     private var moreMenu: some View {
         Menu {
+            Button { showSetup = true } label: { Label("Setup", systemImage: "slider.horizontal.3") }
+            Button { viewModel.saveRecent() } label: { Label("Save recent attempt", systemImage: "film") }
+            Button { showReview = true } label: { Label("Review attempts", systemImage: "checklist") }
+            Button { confirmEnd = true } label: {
+                Label(viewModel.exportInProgress ? "Exporting…" : "End & export", systemImage: "shippingbox")
+            }
+            .disabled(viewModel.exportInProgress)
+            Divider()
             Button { showHistory = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
             Button { viewModel.exportLog() } label: { Label("Export event log", systemImage: "square.and.arrow.up") }
             Button { viewModel.saveSnapshot() } label: { Label("Save snapshot", systemImage: "camera.viewfinder") }
@@ -220,6 +270,12 @@ struct CounterView: View {
                         s.sceneChange * 100, viewModel.trajectoryConfirmed, viewModel.autoCountsThisRun, s.lastTrajectory))
             Text("Auto \(ledger.autoCount) · added \(ledger.manualAdds) · removed \(ledger.manualRemoves) · needs review \(viewModel.needsReviewCount)")
             Text(viewModel.mappingCheck)
+            Text(String(format: "Research %@ · clips %d saved / %d incomplete / %d failed · %.0f MB · history %.0f s",
+                        viewModel.research.health.label, viewModel.research.counts.saved,
+                        viewModel.research.counts.incomplete, viewModel.research.counts.failed,
+                        Double(viewModel.research.bytesOnDisk) / 1_048_576, viewModel.research.historySeconds))
+            Text(String(format: "Stride %d · %.1f ms/frame · camera drops %d · memory %.0f MB",
+                        s.analysisStride, s.processMs, s.cameraDrops, viewModel.memorySamplesMB.last ?? 0))
             if let last = viewModel.recentAttempts.last {
                 Text(String(format: "Last attempt #%d %@ (%@) · %.2f diam · %d obs · %.0f ms latency",
                             last.id, last.outcome.rawValue, last.reason.rawValue, last.forwardDiameters,

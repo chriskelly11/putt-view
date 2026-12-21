@@ -38,6 +38,10 @@ struct DetectorStats {
     var track: [Vec2] = []
     var bufferSize = Vec2(0, 0)
     var paused = false
+    var analysisStride = 1
+    var processMs = 0.0
+    var cameraDrops = 0
+    var requestedFPS = 30.0
 }
 
 /// What one frame decided, delivered on the main queue only when something happened.
@@ -77,6 +81,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var lastTrajectoryText = "–"
     private var bufferSize = Vec2(0, 0)
     private var paused = false
+
+    // Research capture (checkpoint B). Touched only on frameQueue.
+    private var recorder: ResearchRecorder?
+    private var intendedBlock: String?
+    /// Analyse every Nth frame when detection cannot keep up (logged per frame as analyzed=0/1).
+    private var analysisStride = 1
+    private var frameCounter = 0
+    private var avgProcessSeconds = 0.0
+    private var cameraDrops = 0
+    private var lastResearchTick = 0.0
+    private(set) var requestedMode = CaptureMode.knownWorking
+    var onResearch: ((ResearchStatus) -> Void)?
 
     // MARK: - Setup
 
@@ -175,6 +191,130 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    // MARK: - Research capture controls
+
+    func startResearch(sessionID: String, config: CaptureConfig) {
+        frameQueue.async {
+            if let r = self.recorder, r.sessionDir.lastPathComponent == sessionID { r.resume(); return }
+            let r = ResearchRecorder(sessionID: sessionID, config: config, frameQueue: self.frameQueue)
+            r.expectedFPS = self.requestedMode.fps
+            r.onStatus = { [weak self] s in self?.onResearch?(s) }
+            self.recorder = r
+        }
+    }
+
+    /// Stops recording; with endSession, resolves every pending clip. Completion on main.
+    func stopResearch(reason: String, endSession: Bool, completion: ((URL?) -> Void)? = nil) {
+        frameQueue.async {
+            guard let r = self.recorder else { DispatchQueue.main.async { completion?(nil) }; return }
+            let dir = r.sessionDir
+            r.stop(reason: reason, endSession: endSession) { completion?(dir) }
+            if endSession { self.recorder = nil }
+        }
+    }
+
+    func resumeResearch() {
+        frameQueue.async { self.recorder?.resume() }
+    }
+
+    /// "Save recent attempt": keeps the retained history up to now, independent of the detector.
+    func saveRecent() {
+        frameQueue.async { self.recorder?.manualSave(now: self.lastFrameTime, intendedBlock: self.intendedBlock) }
+    }
+
+    func setIntendedBlock(_ name: String?) {
+        frameQueue.async { self.intendedBlock = name }
+    }
+
+    // MARK: - Capture modes (PV-035)
+
+    /// Modes the active camera actually offers, from its formats (never from the phone model).
+    func captureModeOptions(_ completion: @escaping ([CaptureModeOption]) -> Void) {
+        sessionQueue.async {
+            let formats = (self.device?.formats ?? []).enumerated().map { i, f -> FormatDescriptor in
+                let dims = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+                let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+                let maxFPS = f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+                let analysable = sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+                    sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                return FormatDescriptor(index: i, width: Int(dims.width), height: Int(dims.height), maxFPS: maxFPS,
+                                        isBinned: f.isVideoBinned, fieldOfView: Double(f.videoFieldOfView),
+                                        supportsAnalysisPixelFormat: analysable)
+            }
+            let options = CaptureModeCatalog.options(from: formats)
+            DispatchQueue.main.async { completion(options) }
+        }
+    }
+
+    /// Switches format only when explicitly selected. Recording rotates to a new segment; the mat is relearned.
+    func applyCaptureMode(_ option: CaptureModeOption, completion: @escaping (String?) -> Void) {
+        guard let idx = option.formatIndex else { completion(option.unsupportedReason ?? "unsupported"); return }
+        sessionQueue.async {
+            guard let d = self.device, idx < d.formats.count else {
+                DispatchQueue.main.async { completion("camera not ready") }
+                return
+            }
+            let format = d.formats[idx]
+            let duration = CMTime(value: 1, timescale: CMTimeScale(option.mode.fps.rounded()))
+            self.session.beginConfiguration()
+            do {
+                self.session.sessionPreset = .inputPriority
+                try d.lockForConfiguration()
+                d.activeFormat = format
+                d.activeVideoMinFrameDuration = duration
+                d.activeVideoMaxFrameDuration = duration
+                d.unlockForConfiguration()
+                self.session.commitConfiguration()
+            } catch {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async { completion(error.localizedDescription) }
+                return
+            }
+            self.frameQueue.async {
+                self.requestedMode = option.mode
+                self.analysisStride = 1
+                self.avgProcessSeconds = 0
+                self.detector.requestRelearn()
+                if let r = self.recorder {
+                    // New dimensions/cadence: close this research run's segments and start fresh ones.
+                    let id = r.sessionDir.lastPathComponent
+                    let cfg = r.model.config
+                    r.stop(reason: "capture mode changed", endSession: false)
+                    let fresh = ResearchRecorder(sessionID: id, config: cfg, frameQueue: self.frameQueue)
+                    fresh.expectedFPS = option.mode.fps
+                    fresh.onStatus = { [weak self] s in self?.onResearch?(s) }
+                    self.recorder = fresh
+                }
+                DispatchQueue.main.async { completion(nil) }
+            }
+        }
+    }
+
+    /// Actual camera settings for the export manifest.
+    func cameraDescription(deliveredFPS: Double?, _ completion: @escaping (CameraDescription) -> Void) {
+        sessionQueue.async {
+            let mode = self.requestedMode
+            var desc = CameraDescription(requestedMode: mode.id, width: mode.width, height: mode.height,
+                                         requestedFPS: mode.fps, deliveredFPS: deliveredFPS)
+            if let d = self.device {
+                let dims = CMVideoFormatDescriptionGetDimensions(d.activeFormat.formatDescription)
+                desc.width = Int(dims.width)
+                desc.height = Int(dims.height)
+                desc.lens = "back \(d.deviceType.rawValue)"
+                desc.zoomFactor = Double(d.videoZoomFactor)
+                desc.exposureSeconds = d.exposureDuration.seconds
+                desc.iso = Double(d.iso)
+                desc.lensPosition = Double(d.lensPosition)
+                desc.exposureLocked = d.exposureMode == .locked
+            }
+            let codec = self.recorderCodec
+            desc.codec = codec
+            DispatchQueue.main.async { completion(desc) }
+        }
+    }
+
+    private var recorderCodec: String { frameQueue.sync { recorder?.codec ?? "h264" } }
+
     /// Locks exposure, white balance and focus once the mat is learned, so brightness
     /// doesn't drift when a ball, putter or golfer moves through the frame.
     private func setCameraLocked(_ locked: Bool) {
@@ -205,64 +345,104 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let t = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let t = pts.seconds
 
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        guard let base = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else {
+        // 1. Research recording first: the full, clean frame at source cadence, before any analysis.
+        let recorded = recorder?.appendVideo(sampleBuffer)
+
+        // 2. Analysis, every frame unless detection cannot keep up (then every Nth, logged).
+        frameCounter += 1
+        let analyze = frameCounter % analysisStride == 0
+        var candidateCount = 0
+        if analyze {
+            let started = CACurrentMediaTime()
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            guard let base = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else {
+                CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+                return
+            }
+            let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+            let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+            let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+            let luma = UnsafePointer(base.assumingMemoryBound(to: UInt8.self))
+            bufferSize = Vec2(Double(width), Double(height))
+
+            let cs = engine.classifier.state
+            let baselineOK = cs == .search || cs == .settling || cs == .paused
+            let frame = detector.process(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow,
+                                         square: zone, time: t,
+                                         secondsSinceBigMotion: motion.secondsSinceBigMotion(),
+                                         allowBaselineUpdate: baselineOK)
+
+            if snapshotRequested {
+                snapshotRequested = false
+                saveSnapshot(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow)
+            }
             CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
-            return
+
+            if let lock = frame.cameraLock {
+                if !lock { trajectoryRequest = nil }
+                setCameraLocked(lock)
+            }
+
+            let squarePx = Rect(x: Double(zone.minX) * Double(width), y: Double(zone.minY) * Double(height),
+                                width: Double(zone.width) * Double(width), height: Double(zone.height) * Double(height))
+            let obs = FrameObservation(time: t, status: frame.status, candidates: frame.candidates, square: squarePx)
+            candidateCount = frame.candidates.count
+            let out = engine.process(obs)
+            handle(out)
+
+            // Vision trajectory check (logged only). Skipped above 60 fps to protect the frame budget.
+            let s = engine.classifier.state
+            if requestedMode.fps <= 60, s == .armed || s == .candidate, let request = trajectoryRequest {
+                let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+                try? handler.perform([request])
+            }
+
+            // Adapt the stride: keep analysis under ~80% of the frame interval.
+            let spent = CACurrentMediaTime() - started
+            avgProcessSeconds = avgProcessSeconds == 0 ? spent : avgProcessSeconds * 0.95 + spent * 0.05
         }
-        let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
-        let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
-        let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-        let luma = UnsafePointer(base.assumingMemoryBound(to: UInt8.self))
-        bufferSize = Vec2(Double(width), Double(height))
-
-        let cs = engine.classifier.state
-        let baselineOK = cs == .search || cs == .settling || cs == .paused
-        let frame = detector.process(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow,
-                                     square: zone, time: t,
-                                     secondsSinceBigMotion: motion.secondsSinceBigMotion(),
-                                     allowBaselineUpdate: baselineOK)
-
-        if snapshotRequested {
-            snapshotRequested = false
-            saveSnapshot(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow)
-        }
-        CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
-
-        if let lock = frame.cameraLock {
-            if !lock { trajectoryRequest = nil }
-            setCameraLocked(lock)
+        if frameCounter % 60 == 0, requestedMode.fps > 0 {
+            let interval = 1 / requestedMode.fps
+            let needed = Int((avgProcessSeconds / (0.8 * interval)).rounded(.up))
+            analysisStride = min(8, max(1, needed))
         }
 
-        let squarePx = Rect(x: Double(zone.minX) * Double(width), y: Double(zone.minY) * Double(height),
-                            width: Double(zone.width) * Double(width), height: Double(zone.height) * Double(height))
-        let obs = FrameObservation(time: t, status: frame.status, candidates: frame.candidates, square: squarePx)
-        let out = engine.process(obs)
-        handle(out)
-
-        // Vision's trajectory detector needs consecutive frames, so run it the whole time a ball
-        // is armed or tracked. Its result is logged next to each attempt, never used to count.
-        let s = engine.classifier.state
-        if s == .armed || s == .candidate, let request = trajectoryRequest {
-            let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
-            try? handler.perform([request])
+        // 3. Frame mapping for the clip (what was written + what was seen on it).
+        if let r = recorder, let at = recorded {
+            r.frameRecorded(at, pts: pts, analyzed: analyze, ball: analyze ? engine.classifier.currentBall : nil,
+                            candidates: candidateCount)
         }
 
         updateFPS(t)
         if t - lastStatsTime > 0.1 {
             lastStatsTime = t
             let c = engine.classifier
-            let stats = DetectorStats(phase: detector.phase, classifierState: c.state,
+            var stats = DetectorStats(phase: detector.phase, classifierState: c.state,
                                       legacyState: engine.legacy.state.rawValue, mode: engine.mode, fps: fps,
                                       background: detector.background, threshold: detector.threshold,
-                                      brightRegions: detector.brightRegions, candidateCount: frame.candidates.count,
+                                      brightRegions: detector.brightRegions, candidateCount: candidateCount,
                                       sceneChange: detector.sceneChange, lastTrajectory: lastTrajectoryText,
                                       ball: c.currentBall, address: c.address, track: c.track.map(\.center),
                                       bufferSize: bufferSize, paused: paused)
+            stats.analysisStride = analysisStride
+            stats.processMs = avgProcessSeconds * 1000
+            stats.cameraDrops = cameraDrops
+            stats.requestedFPS = requestedMode.fps
             DispatchQueue.main.async { self.onStats?(stats) }
         }
+        if t - lastResearchTick > 0.5 {
+            lastResearchTick = t
+            recorder?.tick()
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        cameraDrops += 1
+        recorder?.cameraDroppedFrame()
     }
 
     private func handle(_ out: CountingEngine.Output) {
@@ -272,11 +452,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 detector.setExpectedBallDiameter(a.diameter)
                 trajectorySeen = false
                 trajectoryRequest = makeTrajectoryRequest(diameterPx: a.diameter)
-            case .attemptClosed(let a) where a.outcome == .confirmed:
-                lastTrajectoryText = trajectorySeen ? "seen" : "not seen"
-                trajectoryRequest = nil
-            default:
-                break
+            case .attemptStarted(let id, let t):
+                recorder?.attemptStarted(id: id, firstMotionTime: t)
+            case .attemptClosed(let a):
+                if a.outcome == .confirmed {
+                    lastTrajectoryText = trajectorySeen ? "seen" : "not seen"
+                    trajectoryRequest = nil
+                }
+                // Clip bookkeeping only; the count is applied on main from the same output.
+                recorder?.attemptClosed(a, intendedBlock: intendedBlock)
             }
         }
         if out.legacyReady, engine.mode == .legacy, trajectoryRequest == nil {

@@ -13,6 +13,11 @@ struct PuttSession: Codable, Identifiable {
     var manualAdds: Int = 0
     var manualRemoves: Int = 0
     var ledger = CountLedger()
+    /// Every closed attempt (tracks stripped), with the intended block at the time.
+    var attempts: [SessionAttempt] = []
+    /// Later changes of intended block; originals are never edited.
+    var reclassifications: [Reclassification] = []
+    var practice: String = "free"
 
     var duration: TimeInterval { (end ?? Date()).timeIntervalSince(start) }
 
@@ -20,8 +25,14 @@ struct PuttSession: Codable, Identifiable {
         self.start = start
     }
 
+    /// Intended block after any reclassification.
+    func block(for attemptID: Int) -> String? {
+        reclassifications.last(where: { $0.attemptID == attemptID })?.block ??
+            attempts.first(where: { $0.record.id == attemptID })?.block
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, start, end, putts, autoDetected, manualAdds, manualRemoves, ledger
+        case id, start, end, putts, autoDetected, manualAdds, manualRemoves, ledger, attempts, reclassifications, practice
     }
 
     // v0.2 files have no ledger: decode what is there and default the rest.
@@ -35,7 +46,22 @@ struct PuttSession: Codable, Identifiable {
         manualAdds = try c.decodeIfPresent(Int.self, forKey: .manualAdds) ?? 0
         manualRemoves = try c.decodeIfPresent(Int.self, forKey: .manualRemoves) ?? 0
         ledger = try c.decodeIfPresent(CountLedger.self, forKey: .ledger) ?? CountLedger()
+        attempts = try c.decodeIfPresent([SessionAttempt].self, forKey: .attempts) ?? []
+        reclassifications = try c.decodeIfPresent([Reclassification].self, forKey: .reclassifications) ?? []
+        practice = try c.decodeIfPresent(String.self, forKey: .practice) ?? "free"
     }
+}
+
+struct SessionAttempt: Codable, Identifiable {
+    var record: AttemptRecord
+    var block: String?
+    var id: Int { record.id }
+}
+
+struct Reclassification: Codable {
+    var attemptID: Int
+    var block: String
+    var wallTime: Double
 }
 
 final class SessionStore: ObservableObject {
@@ -63,6 +89,25 @@ final class SessionStore: ObservableObject {
         current.autoDetected += added
         save()
         return added
+    }
+
+    func recordAttempt(_ a: AttemptRecord, block: String?) {
+        guard !current.attempts.contains(where: { $0.record.id == a.id }) else { return }
+        var stripped = a
+        stripped.track = []
+        current.attempts.append(SessionAttempt(record: stripped, block: block))
+        save()
+    }
+
+    func reclassify(attemptID: Int, block: String) {
+        current.reclassifications.append(Reclassification(attemptID: attemptID, block: block,
+                                                          wallTime: Date().timeIntervalSince1970))
+        save()
+    }
+
+    func setPractice(_ name: String) {
+        current.practice = name
+        save()
     }
 
     func noteAttemptID(_ id: Int) {
