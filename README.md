@@ -66,7 +66,7 @@ Use only a run whose four jobs are all green: build, test-core, and the two repl
 
 ## Testing a build on the phone
 
-Do these in order and report the results (the current checklist and known risks are in `docs/PUTTING-STATUS.md`). Write down misses and extra counts separately: a correct net total alone is not a pass.
+For a full data-collection session, follow **`docs/TEST-PROTOCOL.md`** (blocks, notes template, how to hand the data to Claude). Quick version below; current open checks and known risks are in `docs/PUTTING-STATUS.md`. Write down misses and extra counts separately: a correct net total alone is not a pass.
 
 **1. Counting (research recording off)**
 - Square corners and the cyan ball circle line up on the real ball. Open **ⓘ** and check the mapping line is well under 2%.
