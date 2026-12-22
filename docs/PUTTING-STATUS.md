@@ -13,6 +13,7 @@ Read this first on resume, then only the relevant ticket in `docs/Putting-v0.3-C
 | Checkpoint C | tested SHA `444951b` (CI run 50721859621) |
 | v0.4 field fixes | branch `feature/v0.4-field-fixes` (from v0.3, not merged); see "v0.4 field fixes" below |
 | Tracking audit | `docs/TRACKING-AUDIT.md` (2026-12-22): why normal putts are missed, limits, fix plan. No code changed |
+| v0.5 Pass A camera foundation | branch `feature/v0.5-camera-foundation` (from the audit commit `7f14fca`, not merged); see "v0.5 Pass A" below |
 
 ## Checkpoint A: count bug fix + camera-first overlay
 
@@ -131,6 +132,49 @@ Sample replay of `session_basic` from the Windows runner: attempt 1 → 2.0000 m
 - 10 putts on aim = any, accept the offer, then 10 putts on the learned aim: target 20 counts, no Needs review on straight putts.
 - Path visible until the next Ready; card numbers plausible.
 
+## v0.5 Pass A: camera foundation (branch `feature/v0.5-camera-foundation`)
+
+Spec: `docs/TRACKING-AUDIT.md` (sections on capture mode, exposure, stride and Vision). Ball detection and stroke classification are unchanged, so v0.4 stays the algorithm baseline. Research recording, exports and replay are unchanged (next pass). One commit per ticket.
+
+**PV-501 Capture mode persistence** (`CaptureSettings.swift`, `CameraController.applyCaptureMode`, `CounterViewModel+Research`)
+- The applied mode is saved (UserDefaults `captureSettings.v1`, JSON, tolerant decoding) and re-applied after the camera starts.
+- A mode is offered only if one of the format's reported frame-rate ranges contains it (not just its maximum).
+- After applying, the active format and frame duration are read back. A mismatch or configuration error falls back to the known-working 1080p / 30 preset with the reason.
+- An unsupported saved mode falls back with a toast and keeps the saved choice for when it is available again.
+- Requested, delivered (1 s window of capture time) and analyzed fps are separate, and the active format is described in Setup.
+
+**PV-502 Runtime diagnostics** (`CameraDiagnostics.swift`, `CounterView`)
+- One small line under REC in the existing top bar: delivered fps · A analyzed fps · exposure (e.g. `240 fps · A 240 · 1/1000`). It turns orange with ⚠ when a warning applies, and a tap opens the drawer. Nothing new is drawn over the square or putting area.
+- The drawer's Camera section shows rates and stride; exposure, ISO, setting and plan; analysis, recorder and whole-callback time; drops by reason; thermal state; format; and plain-language warnings.
+
+**PV-503 Exposure management** (`Exposure.swift`, `BallDetector` learning, `CameraController` exposure)
+- Setup → Exposure: Auto / 1/500 / 1/1000 / 1/2000, saved with the mode.
+- The plan fits the format's shutter and ISO limits and the frame interval; ISO rises to keep Auto's brightness. If ISO hits the limit and the image is more than ~½ stop darker (ratio < 0.7), a low-light warning shows in Setup, the HUD and a one-time toast.
+- Time-based settling: auto runs ≥ 0.5 s and until it stops adjusting (max 2 s), then the final exposure is applied and white balance and focus are locked. Frames count from the device sync time + 0.1 s (1 s timeout, flagged).
+- Mat learning starts only under the final exposure and averages ≥ 20 frames and ≥ 0.3 s. The old 12 + 20 frame counts were 133 ms at 240 fps. The averaging itself is unchanged.
+
+**PV-504 Processing performance** (`Performance.swift`, `CameraController.captureOutput`)
+- The whole callback is timed per delivered frame, along with analysis per analysed frame, recorder time and capture-to-callback delay, in bounded windows. Load = mean callback time × delivered fps.
+- Stride uses the delivered interval and subtracts per-frame overhead (recorder included) from the 80% budget. It rises at once and falls only if the analysis fits 65%, re-evaluated every 0.5 s of capture time.
+- The Vision trajectory request (log-only, ≤ 60 fps) is removed from the frame queue; `trajectorySeen` is always false and exports say "off".
+- Drops are counted by reason, and stats reach main at most one at a time (latest wins), so a busy main thread cannot pile up work.
+
+**Evidence**
+| Kind | Result |
+| --- | --- |
+| CI `swift test` (PuttCore) | PV-501 run 50958294251: 78 tests, 0 failures. PV-503 run 50958969048: 93 tests, 0 failures. PV-504 run 50959989867: pending (macOS runner capacity; re-run queued). |
+| CI iPhone build | Green for PV-501 (50958294251), PV-502 (50958607691) and PV-503 (50958969048); replay-cpp green on Windows and Linux in all four runs. PV-504: pending re-run. |
+| Physical device | **Pending.** Nothing in v0.5 has run on a phone. |
+
+**Known risks**
+- Exposure is planned once per learning cycle. If room light changes later, the frozen exposure stays until Relearn mat (same as v0.4's lock).
+- At 1/2000 indoors ISO will often hit the limit: the image is darker and noisier, and the detector's fixed brightness offsets (+50 / +30) may find the ball less often. Watch the low-light warning; 1/1000 is the likely sweet spot.
+- Stride at 240 fps depends on the real per-frame analysis cost on the phone, which has not been measured yet. The HUD's A number shows it.
+- The device's exposure sync time is assumed to be on the same clock as frame timestamps (the capture session's clock). If it is not, the settle step falls back to its 1 s timeout (shown as a warning).
+- Changing the exposure setting relearns the mat, so keep the square empty or the ball still for about a second.
+
+**Device checks (Chris)**: see `docs/TEST-PROTOCOL.md` "Block 0: Camera check (v0.5)".
+
 ## Data schema
 **Checkpoint A event log (More → Export event log), schemaVersion 1**
 - `decisions.csv`: time_s (capture PTS), from, to, attempt_id, confidence, movement_diam, reason.
@@ -157,4 +201,4 @@ Build and test commands: `replay/README.md`.
 Steps for building, sideloading with Sideloadly and the phone test checklist are in `README.md`. Update them whenever the branch, workflow or checklist changes.
 
 ## Next ticket
-Chris's physical tests (A, then B), then v0.4: compare modes and references on real sessions. PV-039 (markerless vs three markers) is deferred to the next research session.
+Chris's Block 0 camera check on the v0.5 Pass A build, then the next pass: research recording, diagnostic exports and offline video replay (not started). PV-039 (markerless vs three markers) is still deferred.

@@ -72,7 +72,8 @@ For a full data-collection session, follow **`docs/TEST-PROTOCOL.md`** (blocks, 
 - Square corners and the cyan ball circle line up on the real ball. Open **ⓘ** and check the mapping line is well under 2%.
 - 10 adjustments before **Ready**, 10 after Ready, 10 pickups, 10 practice strokes: target 0 counts.
 - 10 soft, 10 medium, 10 firm putts, including some started off-line: target 30 counts, no double count when the ball comes back.
-- Note the fps shown in ⓘ. More → **Export event log** and send the files.
+- Note the line under **REC** (delivered fps · A analyzed fps · exposure); tap it for the Camera details. More → **Export event log** and send the files.
+- v0.5 builds: run **Block 0: Camera check** in `docs/TEST-PROTOCOL.md` first (240 fps, 1/1000 exposure, restored after relaunch).
 
 **2. Research clips and export**
 - More → **Setup** → pick a mode → **Apply**, and turn on **Record research clips**. Wait for **REC** in the top bar.
@@ -94,7 +95,7 @@ For a full data-collection session, follow **`docs/TEST-PROTOCOL.md`** (blocks, 
 The screen is the camera. The top edge shows the state (word + color), recording health and the count; the bottom edge has the controls. Nothing default sits on the square or one ball-width around it.
 
 1. Mount the phone looking down at the mat and keep it still. If the phone moves, the app shows **Hold still**, pauses counting, and relearns the mat once it settles.
-2. Wait for **Searching** (it shows **Learning mat** first, then locks exposure, focus and white balance).
+2. Wait for **Searching**. It shows **Learning mat** first: the camera settles exposure (about ½–2 s), applies the exposure chosen in Setup, locks focus and white balance, then learns the empty mat under that final exposure.
 3. Drag the square over your ball spot; drag the yellow handle to resize it to about 2–3 ball widths. The square can't be dragged under the bars.
 4. Leave the **arrow** button on **any** (four-way arrows) to start. After 3 counted putts the app offers **"Use that as the aim?"**: **Use it** sets the aim to the median direction your putts rolled, **Flip** sets the opposite, **Not now** keeps "any". You can also tap the button to cycle any → up → right → down → left (→ learned). With an aim set, a roll more than 60° off it is **Needs review** with its angle (never counted, never silently dropped); a roll backwards is not counted. **More → Clear learned aim** removes a learned aim. The phone can be mounted either way round: the aim is converted with the same conversion as the square.
 5. Set a ball down. **Settling** → after about 0.7 s of stillness, a tick and **Ready** (green).
@@ -103,14 +104,14 @@ The screen is the camera. The top edge shows the state (word + color), recording
 7. Use **+ / −** for any miscount. Long-press either for a reason (missed putt, adjustment counted, pickup counted, counted twice). Corrections are added to the log, never edited into it.
 8. **Needs review** means something left the address but the app couldn't be sure it was a putt. It is not counted. A card stays on screen until you answer it: **Count it** adds the putt (through the correction log), **Not a putt** dismisses it. Only the latest one is shown; earlier ones are in **More → Review attempts**. Long-pressing **+** still works too.
 
-**More** (…) holds Setup, Save recent attempt, Review attempts, End & export, History, Export event log, Snapshot, Relearn mat, Sound, Counting engine (v0.3 classifier or v0.2 fallback) and New session. **ⓘ** opens the details drawer (fps, detector numbers, last attempt, ball brightness slider). **Pause** stops counting without ending the session.
+**More** (…) holds Setup, Save recent attempt, Review attempts, End & export, History, Export event log, Snapshot, Relearn mat, Sound, Counting engine (v0.3 classifier or v0.2 fallback) and New session. **ⓘ** opens the details drawer (Camera section with fps, exposure, timing and warnings; detector numbers, last attempt, ball brightness slider). The small line under **REC** shows delivered fps · A analyzed fps · exposure, turns orange with ⚠ when something needs a look, and opens the drawer when tapped. **Pause** stops counting without ending the session.
 
 **Export event log** writes `decisions.csv`, `attempts.csv`, `ledger.csv`, `tracks.csv` and `meta.json` to Files > On My iPhone > Putt Counter > logs and opens the share sheet.
 
 
 ### Research recording, setup and export (v0.3 B)
 
-- **More → Setup:** pick a capture mode from the list this camera actually reports (unsupported modes are greyed out with the reason) and tap **Apply**; the selected and delivered fps are both shown and exported. Turn on **Record research clips** (off by default), optional diagnostic clips, **Spoken prompts**, measurements (inches or cm, with "Mark measurements current"), **Show tracking area** for a rehearsal roll, and **Guided** practice (10 slow / 10 medium / 10 firm).
+- **More → Setup:** pick a capture mode from the list this camera actually reports (unsupported modes are greyed out with the reason) and tap **Apply**. Requested, delivered and analyzed fps are shown. The applied mode is remembered and restored at launch; if it can't be, the app uses 1080p / 30 and says why. **Exposure**: Auto, 1/500, 1/1000 or 1/2000 (shorter freezes a fast ball; ISO rises to compensate, and a Low light warning appears if it can't). Changing it relearns the mat. Turn on **Record research clips** (off by default), optional diagnostic clips, **Spoken prompts**, measurements (inches or cm, with "Mark measurements current"), **Show tracking area** for a rehearsal roll, and **Guided** practice (10 slow / 10 medium / 10 firm).
 - With recording on, every counted or needs-review putt is saved automatically with about 2 s before and after, from the camera's original frames. The top bar shows **REC** health. "Saved" is said only after the clip is on disk. Counting never waits for recording; if storage runs low, recording stops and counting continues.
 - **More → Save recent attempt** keeps the last ~12 s by hand (works even when nothing counted).
 - **More → Review attempts:** swipe right "was a putt", left "not a putt" (both go through the correction log); long-press to change the block.

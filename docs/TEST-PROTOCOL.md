@@ -1,4 +1,4 @@
-# Phone test protocol (v0.3)
+# Phone test protocol (v0.3, camera check added in v0.5)
 
 How to collect test data Claude can actually analyse. Each block below is a separate session with one export, so every result maps to a known test. Build and install steps are in `README.md`.
 
@@ -14,7 +14,8 @@ Counted putts save their own clips. Misses don't unless you do this.
 2. Mount the phone on the stand looking down at the mat. Measure **lens to mat** with a tape, in inches. Don't move the stand during a block; if you do, note it.
 3. Steady lighting (no sun patches moving across the mat). Use a plain white ball.
 4. Open the app → **More → Setup**:
-   - Capture mode: **1080p / 30 fps** (known working) → **Apply**.
+   - Capture mode: the best mode Block 0 confirmed (1080p / 240 if it held ≈240 delivered and analyzed; otherwise **1080p / 30 fps**, the known-working mode) → **Apply**. The choice is remembered between launches.
+   - Exposure: **1/1000** (or the fastest setting without a Low light warning).
    - **Record research clips**: on. **Keep rejected/diagnostic clips**: on, so near-misses are kept too.
    - **Spoken prompts**: on if you want them.
    - Measurements: type lens height, and the distances **visible behind** and **ahead of** the ball (lay a tape on the mat and read the screen edges), then **Mark measurements current**.
@@ -22,6 +23,17 @@ Counted putts save their own clips. Misses don't unless you do this.
    - Practice: **Free** for blocks 1–2, **Guided** for block 3.
 5. Drag the square onto your ball spot, about 2–3 ball widths wide. Leave the **arrow** on **any**. After 3 counted putts, tap **Use it** on the aim offer if the arrow it draws points the way your putts roll (**Flip** if it points back at you).
 6. Start a notes file for the day (template at the bottom).
+
+## Block 0: Camera check (v0.5, 5 minutes, no export needed)
+
+Screenshots are enough here. Don't run blocks 1–5 until 240 fps holds.
+1. **More → Setup** → Capture mode **1080p / 240 fps** → **Apply**. Exposure: **1/1000**. Under the list, check **Requested 240 · delivered ≈240 · analyzed ≈240**.
+2. Back on the camera: the small line under REC should read about `240 fps · A 240 · 1/1000` in white. If it is orange, tap it and screenshot the **Camera** section.
+3. Force-quit the app and reopen it: within a few seconds the line should show 240 and 1/1000 again (the mode and exposure are remembered).
+4. Try **1/2000**, then **Auto**. Note whether a **Low light** warning appears and what the A number does.
+5. Putt 5 firm putts at 1/1000 with research clips off. Note how many counted, plus the A number and **load %** from the Camera section.
+
+Write the numbers in the notes template (Block 0 line).
 
 **Between blocks:** **More → End & export**. That finishes the clips, saves one ZIP and starts a fresh session. Wait for the "Exported …" message (a share sheet opens; you can close it) before starting the next block.
 
@@ -68,7 +80,7 @@ Then separately: one putt, then **More → Save recent attempt** to check manual
 
 ## Block 5: Mode comparison (only after blocks 1–4 look good)
 
-For each mode the Setup list allows (e.g. 1080p / 60, 1080p / 120, 1080p / 240, 4K / 30): **Apply**, wait for **REC**, putt **5 medium** putts, **End & export**. In your notes, write the mode and the fps shown in **ⓘ** (selected vs delivered can differ).
+For each mode the Setup list allows (e.g. 1080p / 60, 1080p / 120, 1080p / 240, 4K / 30): **Apply**, wait for **REC**, putt **5 medium** putts, **End & export**. In your notes, write the mode and the requested / delivered / analyzed fps from the small line under REC or the **Camera** section of **ⓘ**.
 
 ## Getting the data to the PC
 
@@ -91,13 +103,14 @@ Lens to mat (in):             Visible behind / ahead of ball (in):
 Mat / surface:                Lighting:
 Ball:                         Putting distance (ft):
 
+Block 0 camera: delivered __ analyzed __ exposure __ load % __ low-light warning at 1/2000? (y/n) restored after relaunch? (y/n) firm putts counted __ of 5
 Block 1 alignment: circle on ball? (y/n)   corners OK? (y/n)   mapping % in drawer:
 Block 2 counts after each part: 2a __  2b __  2c __  2d __   which actions counted:
 Block 3 slow:   hit __ count __ misses # __ extras # __ off-line # __
         medium: hit __ count __ misses # __ extras # __ off-line # __
         firm:   hit __ count __ misses # __ extras # __ off-line # __
 Block 4: putts __  counted __  clips that looked right __  manual save worked? (y/n)
-Block 5: mode __ selected fps __ delivered fps __ (repeat per mode)
+Block 5: mode __ requested fps __ delivered fps __ analyzed fps __ (repeat per mode)
 Stand moved / phone got hot / app crashed or froze / anything odd:
 Export ZIP names in order:
 ```
