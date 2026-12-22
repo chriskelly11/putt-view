@@ -701,12 +701,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     static func dropReason(_ sampleBuffer: CMSampleBuffer) -> DropReason {
         guard let r = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason,
                                       attachmentModeOut: nil) as? String else { return .unknown }
-        switch r {
-        case kCMSampleBufferDroppedFrameReason_FrameWasLate as String: return .late
-        case kCMSampleBufferDroppedFrameReason_OutOfBuffers as String: return .outOfBuffers
-        case kCMSampleBufferDroppedFrameReason_Discontinuity as String: return .discontinuity
-        default: return .unknown
-        }
+        let late = kCMSampleBufferDroppedFrameReason_FrameWasLate as String
+        let outOfBuffers = kCMSampleBufferDroppedFrameReason_OutOfBuffers as String
+        let discontinuity = kCMSampleBufferDroppedFrameReason_Discontinuity as String
+        if r == late { return .late }
+        if r == outOfBuffers { return .outOfBuffers }
+        if r == discontinuity { return .discontinuity }
+        return .unknown
     }
 
     private func handle(_ out: CountingEngine.Output) {
