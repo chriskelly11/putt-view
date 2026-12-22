@@ -328,4 +328,87 @@ final class CameraFoundationTests: XCTestCase {
         XCTAssertEqual(CaptureSettings.load(Data(#"{"modeID":"1920x1080@120","exposure":"1/4"}"#.utf8)).exposure, .auto)
         XCTAssertEqual(ExposureSetting.allCases.map(\.label), ["Auto", "1/500", "1/1000", "1/2000"])
     }
+
+    // MARK: - PV-504 processing performance
+
+    func testPerfWindowIsBoundedAndTracksRecentSamples() {
+        var w = PerfWindow(capacity: 4)
+        XCTAssertEqual(w.mean, 0)
+        XCTAssertEqual(w.max, 0)
+        for v in [1.0, 2, 3, 4] { w.record(v) }
+        XCTAssertEqual(w.mean, 2.5, accuracy: 1e-12)
+        XCTAssertEqual(w.max, 4)
+        for v in [10.0, 10, 10, 10] { w.record(v) }   // old samples replaced
+        XCTAssertEqual(w.count, 4)
+        XCTAssertEqual(w.mean, 10, accuracy: 1e-9)
+        for _ in 0..<100_000 { w.record(1) }
+        XCTAssertEqual(w.count, 4)
+        XCTAssertEqual(w.mean, 1, accuracy: 1e-6, "running sum must not drift")
+        w.reset()
+        XCTAssertEqual(w.count, 0)
+    }
+
+    func testStrideOneWhenAnalysisFitsTheFrame() {
+        // 240 fps: 4.17 ms interval, 80% = 3.33 ms. 2 ms analysis + 0.3 ms overhead fits.
+        XCTAssertEqual(StridePolicy.next(current: 1, analysisSeconds: 0.002, overheadSeconds: 0.0003,
+                                         frameInterval: 1.0 / 240), 1)
+        // 30 fps has a lot of room.
+        XCTAssertEqual(StridePolicy.next(current: 1, analysisSeconds: 0.02, overheadSeconds: 0.001,
+                                         frameInterval: 1.0 / 30), 1)
+        XCTAssertEqual(StridePolicy.next(current: 3, analysisSeconds: 0, overheadSeconds: 0, frameInterval: 0), 1)
+    }
+
+    func testOverheadIncludingRecorderCountsAgainstTheBudget() {
+        // 3 ms analysis fits 3.33 ms alone, but not with 1 ms recorder overhead: (3.33 − 1) → 2 frames.
+        XCTAssertEqual(StridePolicy.next(current: 1, analysisSeconds: 0.003, overheadSeconds: 0,
+                                         frameInterval: 1.0 / 240), 1)
+        XCTAssertEqual(StridePolicy.next(current: 1, analysisSeconds: 0.003, overheadSeconds: 0.001,
+                                         frameInterval: 1.0 / 240), 2)
+        // Overhead alone exceeds the budget: analyse as rarely as allowed.
+        XCTAssertEqual(StridePolicy.next(current: 1, analysisSeconds: 0.001, overheadSeconds: 0.004,
+                                         frameInterval: 1.0 / 240), StridePolicy.maxStride)
+        XCTAssertEqual(StridePolicy.next(current: 1, analysisSeconds: 1, overheadSeconds: 0,
+                                         frameInterval: 1.0 / 240), StridePolicy.maxStride, "clamped")
+    }
+
+    func testStrideFallsOnlyWithMarginSoItDoesNotFlap() {
+        let interval = 1.0 / 240
+        // 3.2 ms: fits stride 1 at 80% (3.33) but not at the 65% relax budget (2.71): stays at 2.
+        XCTAssertEqual(StridePolicy.next(current: 2, analysisSeconds: 0.0032, overheadSeconds: 0,
+                                         frameInterval: interval), 2)
+        // 2 ms fits the relax budget: back to 1.
+        XCTAssertEqual(StridePolicy.next(current: 2, analysisSeconds: 0.002, overheadSeconds: 0,
+                                         frameInterval: interval), 1)
+        // Rises at once.
+        XCTAssertEqual(StridePolicy.next(current: 1, analysisSeconds: 0.006, overheadSeconds: 0,
+                                         frameInterval: interval), 2)
+    }
+
+    func testDropCountsByReason() {
+        var d = DropCounts()
+        XCTAssertEqual(d.summary, "0")
+        d.add(.late); d.add(.late); d.add(.outOfBuffers); d.add(.unknown)
+        XCTAssertEqual(d.total, 4)
+        XCTAssertEqual(d.summary, "4 (late 2, out of buffers 1, other 1)")
+    }
+
+    func testCallbackTimingAppearsInDiagnostics() {
+        var diag = CameraDiagnostics()
+        diag.rates = FrameRates(requested: 240, delivered: 240, analyzed: 240)
+        diag.exposureSeconds = 1.0 / 1000
+        diag.timing.totalMs = 3.9
+        diag.timing.totalMaxMs = 7.5
+        diag.timing.overheadMs = 0.8
+        diag.timing.latencyMs = 6.2
+        diag.timing.load = 3.9 / (1000.0 / 240)
+        diag.drops.add(.late)
+        let text = diag.detailLines.joined(separator: "\n")
+        XCTAssertTrue(text.contains("Callback: 3.90 ms mean · 7.50 ms max · other 0.80 ms · load 94% · delay 6.2 ms"), text)
+        XCTAssertTrue(text.contains("Dropped by camera: 1 (late 1)"), text)
+        XCTAssertTrue(diag.warnings.contains { $0.contains("94%") }, "\(diag.warnings)")
+        diag.timing.load = 0.5
+        diag.drops.add(.outOfBuffers)
+        XCTAssertEqual(diag.warnings.count, 1)
+        XCTAssertTrue(diag.warnings[0].contains("out of buffers"))
+    }
 }

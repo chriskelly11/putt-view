@@ -351,8 +351,8 @@ struct CounterView: View {
             if let a = s.address {
                 Text(String(format: "Address noise %.3f diam · move threshold %.2f diam", a.noiseDiameters, a.jitterDiameters))
             }
-            Text(String(format: "View change %.0f%% · Vision saw %d of %d · last %@",
-                        s.sceneChange * 100, viewModel.trajectoryConfirmed, viewModel.autoCountsThisRun, s.lastTrajectory))
+            Text(String(format: "View change %.0f%% · Vision trajectory %@",
+                        s.sceneChange * 100, s.lastTrajectory))
             Text("Auto \(ledger.autoCount) · added \(ledger.manualAdds) · removed \(ledger.manualRemoves) · needs review \(viewModel.needsReviewCount)")
             Text(viewModel.mappingCheck)
             Text(String(format: "Preview rotation %@ · conversion %@ · %@",

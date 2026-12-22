@@ -695,7 +695,7 @@ final class CounterViewModel: ObservableObject {
                         "exposureSetting": self.captureSettings.exposure.label,
                         "exposurePlan": self.stats.diagnostics.exposurePlan?.summary ?? "none",
                         "captureMode": self.activeModeID,
-                        "visionTrajectory": "\(self.trajectoryConfirmed) of \(self.autoCountsThisRun) counted putts",
+                        "visionTrajectory": "off (removed from the frame path in v0.5)",
                         "aimScreen": self.aim.rawValue,
                         "aimViewVector": self.aimViewVector.map { String(format: "%.4f,%.4f", $0.x, $0.y) } ?? "any",
                         "previewRotationDegrees": self.connectionRotation.map { String(format: "%.0f", $0) } ?? "unknown",

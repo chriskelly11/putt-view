@@ -2,7 +2,6 @@ import Accelerate
 import AVFoundation
 import CoreGraphics
 import PuttCore
-import Vision
 
 enum CameraError: LocalizedError {
     case noCamera
@@ -58,7 +57,8 @@ struct DetectorStats {
 /// What one frame decided, delivered on the main queue only when something happened.
 struct FrameDecisions {
     var output: CountingEngine.Output
-    /// Vision's trajectory detector also saw the ball leave (logged only; never decides the count).
+    /// Vision's trajectory detector also saw the ball leave. Always false since v0.5: the request was
+    /// removed from the frame path (PV-504); the field stays so logs keep their shape.
     var trajectorySeen: Bool
 }
 
@@ -87,9 +87,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var fps: Double = 0
     private var lastStatsTime: Double = 0
     private var snapshotRequested = false
-    private var trajectoryRequest: VNDetectTrajectoriesRequest?
-    private var trajectorySeen = false
-    private var lastTrajectoryText = "–"
+    /// PV-504: the Vision trajectory request ran on the frame queue (skipped above 60 fps) and never
+    /// decided a count; it was removed from the critical path. Kept as a constant for logs.
+    private let trajectorySeen = false
+    private let lastTrajectoryText = "off (v0.5)"
     private var bufferSize = Vec2(0, 0)
     private var paused = false
 
@@ -110,6 +111,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var activeFormatText = ""
     /// PV-502: mean research-recorder time per recorded frame (append + frame bookkeeping), seconds.
     private var avgRecorderSeconds = 0.0
+    // PV-504 whole-callback accounting (frame queue). Bounded windows.
+    private var callbackWindow = PerfWindow(capacity: 240)     // every delivered frame, seconds
+    private var analysisWindow = PerfWindow(capacity: 120)     // analysed frames only, seconds
+    private var overheadWindow = PerfWindow(capacity: 240)     // delivered frame minus analysis, seconds
+    private var recorderWindow = PerfWindow(capacity: 240)
+    private var latencyWindow = PerfWindow(capacity: 60)
+    private var drops = DropCounts()
+    private var lastStrideUpdate = 0.0
+    // Stats go to main at most one at a time; a newer snapshot replaces one not yet delivered.
+    private let statsLock = NSLock()
+    private var pendingStats: DetectorStats?
+    private var statsScheduled = false
     // PV-503 exposure. Touched only on the frame queue.
     private var exposureSetting: ExposureSetting = .auto
     private var settler = ExposureSettler()
@@ -352,6 +365,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self.analyzedMeter = RateMeter(window: 1.0)
                 self.analysisStride = 1
                 self.avgProcessSeconds = 0
+                self.resetPerformanceWindows()
                 self.detector.requestRelearn()
                 if let r = self.recorder {
                     // New dimensions/cadence: close this research run's segments and start fresh ones.
@@ -379,6 +393,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             self.requestedMode = .knownWorking
             self.analysisStride = 1
             self.avgProcessSeconds = 0
+            self.resetPerformanceWindows()
             self.deliveredMeter = RateMeter(window: 1.0)
             self.analyzedMeter = RateMeter(window: 1.0)
             self.detector.requestRelearn()
@@ -489,9 +504,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
+        let callbackStarted = CACurrentMediaTime()
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let t = pts.seconds
+        // Capture-to-callback delay (frame PTS is on the host clock); ignored if implausible.
+        let latency = callbackStarted - t
+        if latency >= 0, latency < 1 { latencyWindow.record(latency) }
 
         // 1. Research recording first: the full, clean frame at source cadence, before any analysis.
         let recStarted = CACurrentMediaTime()
@@ -509,6 +528,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let analyze = frameCounter % analysisStride == 0
         if analyze { analyzedMeter.record(t) }
         var candidateCount = 0
+        var analysisSeconds = 0.0
         if analyze {
             let started = CACurrentMediaTime()
             CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
@@ -537,7 +557,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
             if frame.cameraLock == false {
                 // Learning (re)started: settle exposure first; the detector waits for .ready.
-                trajectoryRequest = nil
                 exposurePlan = nil
                 perform(settler.begin(at: t), at: t)
             }
@@ -549,21 +568,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             let out = engine.process(obs)
             handle(out)
 
-            // Vision trajectory check (logged only). Skipped above 60 fps to protect the frame budget.
-            let s = engine.classifier.state
-            if requestedMode.fps <= 60, s == .armed || s == .candidate, let request = trajectoryRequest {
-                let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
-                try? handler.perform([request])
-            }
-
-            // Adapt the stride: keep analysis under ~80% of the frame interval.
-            let spent = CACurrentMediaTime() - started
-            avgProcessSeconds = avgProcessSeconds == 0 ? spent : avgProcessSeconds * 0.95 + spent * 0.05
-        }
-        if frameCounter % 60 == 0, requestedMode.fps > 0 {
-            let interval = 1 / requestedMode.fps
-            let needed = Int((avgProcessSeconds / (0.8 * interval)).rounded(.up))
-            analysisStride = min(8, max(1, needed))
+            analysisSeconds = CACurrentMediaTime() - started
+            analysisWindow.record(analysisSeconds)
+            avgProcessSeconds = analysisWindow.mean
         }
 
         // 3. Frame mapping for the clip (what was written + what was seen on it).
@@ -574,8 +581,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             recorderSeconds += CACurrentMediaTime() - mapStarted
         }
         if recorder != nil {
-            avgRecorderSeconds = avgRecorderSeconds == 0 ? recorderSeconds : avgRecorderSeconds * 0.95 + recorderSeconds * 0.05
-        } else {
+            recorderWindow.record(recorderSeconds)
+            avgRecorderSeconds = recorderWindow.mean
+        } else if recorderWindow.count > 0 {
+            recorderWindow.reset()
             avgRecorderSeconds = 0
         }
 
@@ -617,22 +626,87 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if detector.phase == .learning {
                 diag.settling = settler.isReady ? "learning mat" : "settling exposure"
             }
+            var timing = CallbackTiming()
+            timing.totalMs = callbackWindow.mean * 1000
+            timing.totalMaxMs = callbackWindow.max * 1000
+            timing.analysisMs = analysisWindow.mean * 1000
+            timing.recorderMs = recorderWindow.mean * 1000
+            timing.overheadMs = overheadWindow.mean * 1000
+            timing.latencyMs = latencyWindow.count > 0 ? latencyWindow.mean * 1000 : nil
+            if stats.fps > 0 { timing.load = callbackWindow.mean * stats.fps }
+            diag.timing = timing
+            diag.drops = drops
             stats.diagnostics = diag
             stats.follow = c.followTrack.map(\.center)
             stats.followAttemptID = c.followAttemptID
             stats.time = t
-            DispatchQueue.main.async { self.onStats?(stats) }
+            deliverStats(stats)
         }
         if t - lastResearchTick > 0.5 {
             lastResearchTick = t
             recorder?.tick()
         }
+
+        // PV-504: whole callback (recording, analysis, bookkeeping, stats) per delivered frame.
+        let total = CACurrentMediaTime() - callbackStarted
+        callbackWindow.record(total)
+        overheadWindow.record(max(0, total - analysisSeconds))
+        // Stride from the delivered interval, about twice a second of capture time.
+        if t - lastStrideUpdate >= 0.5 {
+            lastStrideUpdate = t
+            let rate = deliveredMeter.rate(at: t)
+            let interval = rate > 1 ? 1 / rate : (requestedMode.fps > 0 ? 1 / requestedMode.fps : 0)
+            if analysisWindow.count >= 10 {
+                analysisStride = StridePolicy.next(current: analysisStride, analysisSeconds: analysisWindow.mean,
+                                                   overheadSeconds: overheadWindow.mean, frameInterval: interval)
+            }
+        }
+    }
+
+    /// Hands stats to the main queue without letting deliveries pile up behind a busy main thread.
+    private func deliverStats(_ stats: DetectorStats) {
+        statsLock.lock()
+        pendingStats = stats
+        let schedule = !statsScheduled
+        statsScheduled = true
+        statsLock.unlock()
+        guard schedule else { return }
+        DispatchQueue.main.async {
+            self.statsLock.lock()
+            let latest = self.pendingStats
+            self.pendingStats = nil
+            self.statsScheduled = false
+            self.statsLock.unlock()
+            if let latest { self.onStats?(latest) }
+        }
+    }
+
+    /// Clears the performance windows after a mode change (old timings don't apply).
+    private func resetPerformanceWindows() {
+        callbackWindow.reset()
+        analysisWindow.reset()
+        overheadWindow.reset()
+        recorderWindow.reset()
+        latencyWindow.reset()
+        lastStrideUpdate = 0
     }
 
     func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         cameraDrops += 1
+        drops.add(Self.dropReason(sampleBuffer))
         recorder?.cameraDroppedFrame()
+    }
+
+    static func dropReason(_ sampleBuffer: CMSampleBuffer) -> DropReason {
+        guard let r = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason,
+                                      attachmentModeOut: nil) as? String else { return .unknown }
+        switch r {
+        case kCMSampleBufferDroppedFrameReason_FrameWasLate as String: return .late
+        case kCMSampleBufferDroppedFrameReason_OutOfBuffers as String: return .outOfBuffers
+        case kCMSampleBufferDroppedFrameReason_Discontinuity as String: return .discontinuity
+        default: return .unknown
+        }
     }
 
     private func handle(_ out: CountingEngine.Output) {
@@ -640,24 +714,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             switch e {
             case .ready(let a):
                 detector.setExpectedBallDiameter(a.diameter)
-                trajectorySeen = false
-                trajectoryRequest = makeTrajectoryRequest(diameterPx: a.diameter)
             case .attemptStarted(let id, let t):
                 recorder?.attemptStarted(id: id, firstMotionTime: t)
             case .attemptClosed(let a):
-                if a.outcome == .confirmed {
-                    lastTrajectoryText = trajectorySeen ? "seen" : "not seen"
-                    trajectoryRequest = nil
-                }
                 // Clip bookkeeping only; the count is applied on main from the same output.
                 recorder?.attemptClosed(a, intendedBlock: intendedBlock)
             case .followThroughEnded:
                 break   // display and logging only (main queue)
             }
-        }
-        if out.legacyReady, engine.mode == .legacy, trajectoryRequest == nil {
-            trajectorySeen = false
-            trajectoryRequest = makeTrajectoryRequest(diameterPx: nil)
         }
         guard !out.events.isEmpty || out.legacyPutt || out.legacyReady else { return }
         let d = FrameDecisions(output: out, trajectorySeen: trajectorySeen)
@@ -680,34 +744,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if dt > 0 { fps = fps == 0 ? 1 / dt : fps * 0.9 + (1 / dt) * 0.1 }
         }
         lastFrameTime = t
-    }
-
-    // MARK: - Vision trajectory check
-
-    private func makeTrajectoryRequest(diameterPx: Double?) -> VNDetectTrajectoriesRequest {
-        let request = VNDetectTrajectoriesRequest(frameAnalysisSpacing: .zero, trajectoryLength: 6) { [weak self] req, _ in
-            self?.handleTrajectories(req)
-        }
-        if let d = diameterPx, bufferSize.x > 0 {
-            let radius = Float(d / 2 / bufferSize.x)
-            request.objectMinimumNormalizedRadius = max(0.002, radius * 0.5)
-            request.objectMaximumNormalizedRadius = min(0.5, radius * 2.0)
-        }
-        return request
-    }
-
-    /// Called synchronously during perform, on frameQueue.
-    private func handleTrajectories(_ request: VNRequest) {
-        guard let observations = request.results as? [VNTrajectoryObservation] else { return }
-        let box = zone
-        let near = box.insetBy(dx: -box.width * 0.5, dy: -box.height * 0.5)
-        for o in observations where o.confidence > 0.5 {
-            guard let first = o.detectedPoints.first, let last = o.detectedPoints.last else { continue }
-            // Vision points: normalized, origin bottom-left. Box: origin top-left.
-            let start = CGPoint(x: first.location.x, y: 1 - first.location.y)
-            let end = CGPoint(x: last.location.x, y: 1 - last.location.y)
-            if near.contains(start), !box.contains(end) { trajectorySeen = true }
-        }
     }
 
     // MARK: - Snapshot

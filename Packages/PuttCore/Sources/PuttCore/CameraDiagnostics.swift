@@ -32,8 +32,14 @@ public struct CameraDiagnostics: Equatable, Sendable {
     public var exposureTimedOut = false
     /// "settling exposure" / "learning mat" while the detector isn't active yet; empty otherwise.
     public var settling = ""
+    /// PV-504: whole-callback timing and drops by reason.
+    public var timing = CallbackTiming()
+    public var drops = DropCounts()
 
     public init() {}
+
+    /// Above this share of the frame interval the frame queue has no slack left.
+    public static let loadWarning = 0.9
 
     /// Longer exposures than this smear a putted ball by more than about half a diameter at normal
     /// six-foot speeds (docs/TRACKING-AUDIT.md section 4.8), so they are flagged.
@@ -72,6 +78,12 @@ public struct CameraDiagnostics: Equatable, Sendable {
         if let e = exposureSeconds, e > Self.blurWarningSeconds {
             w.append("Exposure \(Self.exposureText(e)) s: fast putts will blur")
         }
+        if timing.load > Self.loadWarning {
+            w.append(String(format: "Frame processing uses %.0f%% of each frame interval", timing.load * 100))
+        }
+        if drops.outOfBuffers > 0 {
+            w.append("Camera ran out of buffers \(drops.outOfBuffers)×: frames held too long")
+        }
         if thermal.isConcerning {
             w.append("Phone is hot (\(thermal.rawValue)): frame rate may drop")
         }
@@ -87,7 +99,10 @@ public struct CameraDiagnostics: Equatable, Sendable {
                 + " · setting \(exposureSetting.label)" + (settling.isEmpty ? "" : " · \(settling)"),
             String(format: "Processing: analysis %.2f ms/frame · recorder %@", analysisMs,
                    recording ? String(format: "%.2f ms/frame", recorderMs) : "off"),
-            "Dropped by camera: \(cameraDrops)",
+            String(format: "Callback: %.2f ms mean · %.2f ms max · other %.2f ms · load %.0f%%%@",
+                   timing.totalMs, timing.totalMaxMs, timing.overheadMs, timing.load * 100,
+                   timing.latencyMs.map { String(format: " · delay %.1f ms", $0) } ?? ""),
+            "Dropped by camera: \(drops.total > 0 ? drops.summary : String(cameraDrops))",
             "Thermal: \(thermal.rawValue)"
         ]
         if let p = exposurePlan {
