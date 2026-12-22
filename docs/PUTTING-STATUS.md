@@ -162,8 +162,8 @@ Spec: `docs/TRACKING-AUDIT.md` (sections on capture mode, exposure, stride and V
 **Evidence**
 | Kind | Result |
 | --- | --- |
-| CI `swift test` (PuttCore) | PV-501 run 50958294251: 78 tests, 0 failures. PV-503 run 50958969048: 93 tests, 0 failures. PV-504 run 50959989867: pending (macOS runner capacity; re-run queued). |
-| CI iPhone build | Green for PV-501 (50958294251), PV-502 (50958607691) and PV-503 (50958969048); replay-cpp green on Windows and Linux in all four runs. PV-504: pending re-run. |
+| CI `swift test` (PuttCore) | PV-501 run 50958294251: 78 tests, 0 failures. PV-503 run 50958969048: 93 tests, 0 failures. PV-504 run 50963669114 on `8926fbf`: 99 tests, 0 failures (30 in `CameraFoundationTests`). All earlier tests unchanged and passing. |
+| CI iPhone build | Green for PV-501 (50958294251), PV-502 (50958607691) and PV-503 (50958969048); replay-cpp green on Windows and Linux in all four runs. PV-504: green, run 50963669114, `PuttingSim-unsigned-ipa` 777,457 bytes (run 50959989867 never got a macOS runner; its re-run hit a compile error fixed in `8926fbf`). |
 | Physical device | **Pending.** Nothing in v0.5 has run on a phone. |
 
 **Known risks**
