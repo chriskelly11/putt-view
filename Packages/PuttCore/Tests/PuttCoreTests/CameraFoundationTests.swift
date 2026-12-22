@@ -116,4 +116,67 @@ final class CameraFoundationTests: XCTestCase {
         // No frames for 2 s: rate drops to 0.
         XCTAssertEqual(m.rate(at: 12), 0)
     }
+
+    // MARK: - PV-502 runtime diagnostics
+
+    func testExposureTextIsAFraction() {
+        XCTAssertEqual(CameraDiagnostics.exposureText(1.0 / 1000), "1/1000")
+        XCTAssertEqual(CameraDiagnostics.exposureText(0.0333), "1/30")
+        XCTAssertEqual(CameraDiagnostics.exposureText(0.6), "0.6 s")
+        XCTAssertEqual(CameraDiagnostics.exposureText(nil), "–")
+        XCTAssertEqual(CameraDiagnostics.exposureText(0), "–")
+    }
+
+    func testHUDShowsDeliveredAnalyzedAndExposure() {
+        var d = CameraDiagnostics()
+        XCTAssertEqual(d.hudText, "– fps · A – · –", "nothing known yet")
+        d.rates = FrameRates(requested: 240, delivered: 239.6, analyzed: 239.6)
+        d.exposureSeconds = 1.0 / 1000
+        XCTAssertEqual(d.hudText, "240 fps · A 240 · 1/1000")
+        XCTAssertLessThanOrEqual(d.hudText.count, 26, "must stay compact for the top bar")
+    }
+
+    func testHealthyCaptureHasNoWarnings() {
+        var d = CameraDiagnostics()
+        d.rates = FrameRates(requested: 240, delivered: 240, analyzed: 239)
+        d.exposureSeconds = 1.0 / 1000
+        d.thermal = .fair
+        XCTAssertEqual(d.warnings, [])
+    }
+
+    func testWarningsNameEachProblem() {
+        var d = CameraDiagnostics()
+        d.rates = FrameRates(requested: 240, delivered: 120, analyzed: 30)
+        d.stride = 4
+        d.exposureSeconds = 1.0 / 30
+        d.thermal = .serious
+        let w = d.warnings
+        XCTAssertEqual(w.count, 4, "\(w)")
+        XCTAssertTrue(w[0].contains("120 of 240"))
+        XCTAssertTrue(w[1].contains("30 of 120") && w[1].contains("every 4"))
+        XCTAssertTrue(w[2].contains("1/30") && w[2].contains("blur"))
+        XCTAssertTrue(w[3].contains("serious"))
+    }
+
+    func testDetailLinesCoverEveryMeasurement() {
+        var d = CameraDiagnostics()
+        d.rates = FrameRates(requested: 240, delivered: 238.5, analyzed: 119.2)
+        d.stride = 2
+        d.analysisMs = 3.25
+        d.recording = true
+        d.recorderMs = 0.75
+        d.cameraDrops = 7
+        d.exposureSeconds = 1.0 / 2000
+        d.iso = 1250
+        d.thermal = .nominal
+        d.format = "1920x1080 · binned"
+        let text = d.detailLines.joined(separator: "\n")
+        for needle in ["requested 240", "delivered 238.5", "analyzed 119.2", "every 2", "1/2000", "ISO 1250",
+                       "analysis 3.25 ms", "recorder 0.75 ms", "Dropped by camera: 7", "Thermal: nominal",
+                       "Format: 1920x1080 · binned"] {
+            XCTAssertTrue(text.contains(needle), "missing \(needle) in\n\(text)")
+        }
+        d.recording = false
+        XCTAssertTrue(d.detailLines.joined().contains("recorder off"))
+    }
 }

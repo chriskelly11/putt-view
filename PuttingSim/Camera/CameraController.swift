@@ -51,6 +51,8 @@ struct DetectorStats {
     var analyzedFPS = 0.0
     /// Active camera format as read back from the device, e.g. "1920x1080 · binned · 1–240 fps".
     var activeFormat = ""
+    /// PV-502: everything the HUD and the detail panel show.
+    var diagnostics = CameraDiagnostics()
 }
 
 /// What one frame decided, delivered on the main queue only when something happened.
@@ -106,6 +108,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var analyzedMeter = RateMeter(window: 1.0)
     /// Read back from the device after each configuration. Touched only on the frame queue.
     private var activeFormatText = ""
+    /// PV-502: mean research-recorder time per recorded frame (append + frame bookkeeping), seconds.
+    private var avgRecorderSeconds = 0.0
     var onResearch: ((ResearchStatus) -> Void)?
 
     // MARK: - Setup
@@ -428,7 +432,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let t = pts.seconds
 
         // 1. Research recording first: the full, clean frame at source cadence, before any analysis.
+        let recStarted = CACurrentMediaTime()
         let recorded = recorder?.appendVideo(sampleBuffer)
+        var recorderSeconds = CACurrentMediaTime() - recStarted
 
         // 2. Analysis, every frame unless detection cannot keep up (then every Nth, logged).
         frameCounter += 1
@@ -493,8 +499,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
         // 3. Frame mapping for the clip (what was written + what was seen on it).
         if let r = recorder, let at = recorded {
+            let mapStarted = CACurrentMediaTime()
             r.frameRecorded(at, pts: pts, analyzed: analyze, ball: analyze ? engine.classifier.currentBall : nil,
                             candidates: candidateCount)
+            recorderSeconds += CACurrentMediaTime() - mapStarted
+        }
+        if recorder != nil {
+            avgRecorderSeconds = avgRecorderSeconds == 0 ? recorderSeconds : avgRecorderSeconds * 0.95 + recorderSeconds * 0.05
+        } else {
+            avgRecorderSeconds = 0
         }
 
         updateFPS(t)
@@ -515,6 +528,21 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             stats.fps = deliveredMeter.rate(at: t)
             stats.analyzedFPS = analyzedMeter.rate(at: t)
             stats.activeFormat = activeFormatText
+            var diag = CameraDiagnostics()
+            diag.rates = FrameRates(requested: requestedMode.fps, delivered: stats.fps, analyzed: stats.analyzedFPS)
+            diag.stride = analysisStride
+            diag.analysisMs = avgProcessSeconds * 1000
+            diag.recording = recorder != nil
+            diag.recorderMs = avgRecorderSeconds * 1000
+            diag.cameraDrops = cameraDrops
+            if let d = device {
+                // Read-only KVO properties; safe to sample from this queue.
+                diag.exposureSeconds = d.exposureDuration.seconds
+                diag.iso = Double(d.iso)
+            }
+            diag.thermal = Self.thermalLevel(ProcessInfo.processInfo.thermalState)
+            diag.format = activeFormatText
+            stats.diagnostics = diag
             stats.follow = c.followTrack.map(\.center)
             stats.followAttemptID = c.followAttemptID
             stats.time = t
@@ -559,6 +587,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard !out.events.isEmpty || out.legacyPutt || out.legacyReady else { return }
         let d = FrameDecisions(output: out, trajectorySeen: trajectorySeen)
         DispatchQueue.main.async { self.onDecisions?(d) }
+    }
+
+    static func thermalLevel(_ s: ProcessInfo.ThermalState) -> ThermalLevel {
+        switch s {
+        case .nominal: return .nominal
+        case .fair: return .fair
+        case .serious: return .serious
+        case .critical: return .critical
+        @unknown default: return .unknown
+        }
     }
 
     private func updateFPS(_ t: Double) {

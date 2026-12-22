@@ -222,12 +222,28 @@ struct CounterView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(recColor.opacity(0.35), in: Capsule())
+                    .accessibilityLabel("Research: \(viewModel.research.health.label)")
                 if let p = viewModel.practiceLabel {
                     Text(p).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
+                        .accessibilityLabel("Block \(p)")
                 }
+                // PV-502 compact HUD, inside the existing bar so the square and putting area stay clear.
+                Button { viewModel.drawerOpen.toggle() } label: {
+                    let diag = viewModel.stats.diagnostics
+                    HStack(spacing: 2) {
+                        if !diag.warnings.isEmpty { Image(systemName: "exclamationmark.triangle.fill") }
+                        Text(diag.hudText)
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(diag.warnings.isEmpty ? Color.white.opacity(0.85) : Color.orange)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .frame(maxWidth: 110)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Camera: \(viewModel.stats.diagnostics.hudText)\(viewModel.stats.diagnostics.warnings.isEmpty ? "" : ", \(viewModel.stats.diagnostics.warnings.count) warnings")")
+                .accessibilityHint("Shows camera details")
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Research: \(viewModel.research.health.label)\(viewModel.practiceLabel.map { ", block \($0)" } ?? "")")
 
             VStack(spacing: -2) {
                 Text("\(store.current.putts.count)")
@@ -346,8 +362,13 @@ struct CounterView: View {
                         viewModel.research.health.label, viewModel.research.counts.saved,
                         viewModel.research.counts.incomplete, viewModel.research.counts.failed,
                         Double(viewModel.research.bytesOnDisk) / 1_048_576, viewModel.research.historySeconds))
-            Text(String(format: "Stride %d · %.1f ms/frame · camera drops %d · memory %.0f MB",
-                        s.analysisStride, s.processMs, s.cameraDrops, viewModel.memorySamplesMB.last ?? 0))
+            // PV-502 detailed camera diagnostics.
+            Text("Camera").font(.caption.weight(.bold)).padding(.top, 2)
+            ForEach(s.diagnostics.warnings, id: \.self) { w in
+                Label(w, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            ForEach(s.diagnostics.detailLines, id: \.self) { Text($0) }
+            Text(String(format: "Memory %.0f MB", viewModel.memorySamplesMB.last ?? 0))
             if let last = viewModel.recentAttempts.last {
                 Text(String(format: "Last attempt #%d %@ (%@) · %.2f diam · %d obs · %.0f ms latency%@",
                             last.id, last.outcome.rawValue, last.reason.rawValue, last.forwardDiameters,
