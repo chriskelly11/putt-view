@@ -61,14 +61,18 @@ struct SetupView: View {
             }
             .disabled(selectedOption == nil || selectedModeID == viewModel.activeModeID)
             if let m = viewModel.modeMessage { Text(m).font(.caption) }
-            Text(String(format: "Delivered now: %.1f fps · %dx%d · analysis every %d frame(s)",
-                        viewModel.stats.fps, Int(viewModel.stats.bufferSize.x), Int(viewModel.stats.bufferSize.y),
+            Text(String(format: "Requested %.0f · delivered %.1f · analyzed %.1f fps · %dx%d · every %d frame(s)",
+                        viewModel.stats.requestedFPS, viewModel.stats.fps, viewModel.stats.analyzedFPS,
+                        Int(viewModel.stats.bufferSize.x), Int(viewModel.stats.bufferSize.y),
                         viewModel.stats.analysisStride))
                 .font(.caption.monospacedDigit())
+            if !viewModel.stats.activeFormat.isEmpty {
+                Text("Camera format: \(viewModel.stats.activeFormat)").font(.caption2).foregroundStyle(.secondary)
+            }
         } header: {
             Text("Capture mode")
         } footer: {
-            Text("Modes this camera does not report are disabled with the reason. Selected and delivered rates can differ; both are exported.")
+            Text("Modes this camera does not report are disabled with the reason. The applied mode is saved and restored at launch; if it can't be restored, the app uses 1080p / 30 fps and says why. Requested, delivered and analyzed rates can differ.")
         }
     }
 

@@ -149,6 +149,12 @@ final class CounterViewModel: ObservableObject {
     }
     @Published var captureOptions: [CaptureModeOption] = []
     @Published var activeModeID = CaptureMode.knownWorking.id
+    /// PV-501: the chosen capture configuration, saved between launches and re-applied at start.
+    @Published var captureSettings = CaptureSettings.load(UserDefaults.standard.data(forKey: CaptureSettings.storageKey)) {
+        didSet {
+            if let d = captureSettings.encoded() { UserDefaults.standard.set(d, forKey: CaptureSettings.storageKey) }
+        }
+    }
     @Published var modeMessage: String?
     @Published var showFrameGuides = false
     @Published var exportInProgress = false
@@ -292,6 +298,7 @@ final class CounterViewModel: ObservableObject {
                     try self.camera.configure()
                     self.previewLayer?.session = self.camera.session
                     self.camera.start()
+                    self.restoreCaptureSettings()
                     // The preview layer can only convert coordinates once frames are flowing.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.pushZone() }
                 } catch {

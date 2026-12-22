@@ -47,6 +47,10 @@ struct DetectorStats {
     var processMs = 0.0
     var cameraDrops = 0
     var requestedFPS = 30.0
+    /// Frames per second the detector actually ran on (PV-501). `fps` is the delivered rate.
+    var analyzedFPS = 0.0
+    /// Active camera format as read back from the device, e.g. "1920x1080 · binned · 1–240 fps".
+    var activeFormat = ""
 }
 
 /// What one frame decided, delivered on the main queue only when something happened.
@@ -97,6 +101,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var cameraDrops = 0
     private var lastResearchTick = 0.0
     private(set) var requestedMode = CaptureMode.knownWorking
+    // PV-501: delivered and analyzed rates over the last second of capture time (frame queue).
+    private var deliveredMeter = RateMeter(window: 1.0)
+    private var analyzedMeter = RateMeter(window: 1.0)
+    /// Read back from the device after each configuration. Touched only on the frame queue.
+    private var activeFormatText = ""
     var onResearch: ((ResearchStatus) -> Void)?
 
     // MARK: - Setup
@@ -130,6 +139,27 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         configured = true
         motion.start()
+        setFormatText(Self.describe(camera))
+    }
+
+    private func setFormatText(_ text: String) {
+        frameQueue.async { self.activeFormatText = text }
+    }
+
+    /// "1920x1080 · binned · FOV 68° · 1–240 fps · now 30 fps" for diagnostics.
+    static func describe(_ d: AVCaptureDevice) -> String {
+        let f = d.activeFormat
+        let dims = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+        let ranges = f.videoSupportedFrameRateRanges
+            .map { String(format: "%.0f–%.0f", $0.minFrameRate, $0.maxFrameRate) }
+            .joined(separator: ",")
+        let now = d.activeVideoMinFrameDuration.seconds
+        var parts = ["\(dims.width)x\(dims.height)"]
+        if f.isVideoBinned { parts.append("binned") }
+        parts.append(String(format: "FOV %.0f°", f.videoFieldOfView))
+        parts.append("\(ranges) fps")
+        if now > 0 { parts.append(String(format: "now %.0f fps", 1 / now)) }
+        return parts.joined(separator: " · ")
     }
 
     func start() {
@@ -242,9 +272,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 let maxFPS = f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
                 let analysable = sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
                     sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                let ranges = f.videoSupportedFrameRateRanges.map {
+                    FrameRateRange(minFPS: $0.minFrameRate, maxFPS: $0.maxFrameRate)
+                }
                 return FormatDescriptor(index: i, width: Int(dims.width), height: Int(dims.height), maxFPS: maxFPS,
                                         isBinned: f.isVideoBinned, fieldOfView: Double(f.videoFieldOfView),
-                                        supportsAnalysisPixelFormat: analysable)
+                                        supportsAnalysisPixelFormat: analysable, frameRateRanges: ranges)
             }
             let options = CaptureModeCatalog.options(from: formats)
             DispatchQueue.main.async { completion(options) }
@@ -252,15 +285,25 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     /// Switches format only when explicitly selected. Recording rotates to a new segment; the mat is relearned.
-    func applyCaptureMode(_ option: CaptureModeOption, completion: @escaping (String?) -> Void) {
-        guard let idx = option.formatIndex else { completion(option.unsupportedReason ?? "unsupported"); return }
+    /// Completion (main queue): an error message or nil, and the mode now running if it changed
+    /// (the selected one, or the known-working mode after a fallback).
+    func applyCaptureMode(_ option: CaptureModeOption, completion: @escaping (String?, CaptureMode?) -> Void) {
+        guard let idx = option.formatIndex else { completion(option.unsupportedReason ?? "unsupported", nil); return }
         sessionQueue.async {
             guard let d = self.device, idx < d.formats.count else {
-                DispatchQueue.main.async { completion("camera not ready") }
+                DispatchQueue.main.async { completion("camera not ready", nil) }
                 return
             }
             let format = d.formats[idx]
-            let duration = CMTime(value: 1, timescale: CMTimeScale(option.mode.fps.rounded()))
+            let fps = option.mode.fps
+            // The rate must sit inside one of the format's reported ranges, not just under its maximum.
+            guard format.videoSupportedFrameRateRanges.contains(where: {
+                FrameRateRange(minFPS: $0.minFrameRate, maxFPS: $0.maxFrameRate).contains(fps)
+            }) else {
+                DispatchQueue.main.async { completion("format does not offer \(Int(fps)) fps", nil) }
+                return
+            }
+            let duration = CMTime(value: 1, timescale: CMTimeScale(fps.rounded()))
             self.session.beginConfiguration()
             do {
                 self.session.sessionPreset = .inputPriority
@@ -272,11 +315,24 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self.session.commitConfiguration()
             } catch {
                 self.session.commitConfiguration()
-                DispatchQueue.main.async { completion(error.localizedDescription) }
+                let reason = self.fallbackToKnownWorking(after: error.localizedDescription)
+                DispatchQueue.main.async { completion(reason, .knownWorking) }
                 return
             }
+            // Read back what the device actually runs; anything else falls back to the known-working mode.
+            let dims = CMVideoFormatDescriptionGetDimensions(d.activeFormat.formatDescription)
+            if let mismatch = CaptureModeCatalog.verify(requested: option.mode, activeWidth: Int(dims.width),
+                                                        activeHeight: Int(dims.height),
+                                                        activeFrameSeconds: d.activeVideoMinFrameDuration.seconds) {
+                let reason = self.fallbackToKnownWorking(after: mismatch)
+                DispatchQueue.main.async { completion(reason, .knownWorking) }
+                return
+            }
+            self.setFormatText(Self.describe(d))
             self.frameQueue.async {
                 self.requestedMode = option.mode
+                self.deliveredMeter = RateMeter(window: 1.0)
+                self.analyzedMeter = RateMeter(window: 1.0)
                 self.analysisStride = 1
                 self.avgProcessSeconds = 0
                 self.detector.requestRelearn()
@@ -290,9 +346,27 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     fresh.onStatus = { [weak self] s in self?.onResearch?(s) }
                     self.recorder = fresh
                 }
-                DispatchQueue.main.async { completion(nil) }
+                DispatchQueue.main.async { completion(nil, option.mode) }
             }
         }
+    }
+
+    /// Safe fallback (PV-501): back to the v0.2 preset (1080p at the device default, 30 fps), relearn.
+    /// Runs on the session queue. Returns the message for the user.
+    private func fallbackToKnownWorking(after reason: String) -> String {
+        session.beginConfiguration()
+        session.sessionPreset = .hd1920x1080
+        session.commitConfiguration()
+        if let d = device { setFormatText(Self.describe(d)) }
+        frameQueue.async {
+            self.requestedMode = .knownWorking
+            self.analysisStride = 1
+            self.avgProcessSeconds = 0
+            self.deliveredMeter = RateMeter(window: 1.0)
+            self.analyzedMeter = RateMeter(window: 1.0)
+            self.detector.requestRelearn()
+        }
+        return "\(reason); using \(CaptureMode.knownWorking.label)"
     }
 
     /// Actual camera settings for the export manifest.
@@ -358,7 +432,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
         // 2. Analysis, every frame unless detection cannot keep up (then every Nth, logged).
         frameCounter += 1
+        deliveredMeter.record(t)
         let analyze = frameCounter % analysisStride == 0
+        if analyze { analyzedMeter.record(t) }
         var candidateCount = 0
         if analyze {
             let started = CACurrentMediaTime()
@@ -436,6 +512,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             stats.processMs = avgProcessSeconds * 1000
             stats.cameraDrops = cameraDrops
             stats.requestedFPS = requestedMode.fps
+            stats.fps = deliveredMeter.rate(at: t)
+            stats.analyzedFPS = analyzedMeter.rate(at: t)
+            stats.activeFormat = activeFormatText
             stats.follow = c.followTrack.map(\.center)
             stats.followAttemptID = c.followAttemptID
             stats.time = t

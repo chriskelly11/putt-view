@@ -13,9 +13,14 @@ public struct FormatDescriptor: Codable, Equatable, Sendable {
     public var fieldOfView: Double
     /// The format offers the app's analysis pixel format (420 bi-planar full range).
     public var supportsAnalysisPixelFormat: Bool
+    /// Every frame-rate range the format reports (videoSupportedFrameRateRanges). Nil = unknown:
+    /// only `maxFPS` is checked.
+    public var frameRateRanges: [FrameRateRange]?
 
     public init(index: Int, width: Int, height: Int, maxFPS: Double, isBinned: Bool = false,
-                fieldOfView: Double = 0, supportsAnalysisPixelFormat: Bool = true) {
+                fieldOfView: Double = 0, supportsAnalysisPixelFormat: Bool = true,
+                frameRateRanges: [FrameRateRange]? = nil) {
+        self.frameRateRanges = frameRateRanges
         self.index = index
         self.width = width
         self.height = height
@@ -78,7 +83,7 @@ public enum CaptureModeCatalog {
             if analysable.isEmpty {
                 return CaptureModeOption(mode: mode, formatIndex: nil, unsupportedReason: "no format with the analysis pixel format")
             }
-            let fast = analysable.filter { $0.maxFPS + 0.5 >= mode.fps }
+            let fast = analysable.filter { $0.supports(fps: mode.fps) }
             guard !fast.isEmpty else {
                 let best = analysable.map(\.maxFPS).max() ?? 0
                 return CaptureModeOption(mode: mode, formatIndex: nil,

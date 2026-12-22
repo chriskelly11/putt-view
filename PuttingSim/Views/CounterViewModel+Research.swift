@@ -85,18 +85,44 @@ extension CounterViewModel {
         camera.captureModeOptions { [weak self] opts in self?.captureOptions = opts }
     }
 
-    func applyCaptureMode(_ option: CaptureModeOption) {
+    /// - Parameter persist: save the choice for the next launch (false when restoring a fallback).
+    func applyCaptureMode(_ option: CaptureModeOption, persist: Bool = true) {
         modeMessage = "Switching to \(option.mode.label)…"
-        camera.applyCaptureMode(option) { [weak self] error in
+        camera.applyCaptureMode(option) { [weak self] error, running in
             guard let self else { return }
-            if let error {
-                self.modeMessage = "Not changed: \(error)"
-            } else {
-                self.activeModeID = option.mode.id
-                self.geometry.captureModeID = option.mode.id
-                self.modeMessage = "Selected \(option.mode.label). Delivered fps shows in Details after a few seconds."
+            if let running {
+                self.activeModeID = running.id
+                self.geometry.captureModeID = running.id
                 self.stats.bufferSize = Vec2(0, 0)   // re-derive mapping from the new frames
             }
+            if let error {
+                self.modeMessage = running == nil ? "Not changed: \(error)" : "Fell back: \(error)"
+                if running != nil { self.showToast("Camera mode fell back: \(error)") }
+            } else {
+                if persist { self.captureSettings.modeID = option.mode.id }
+                self.modeMessage = "Selected \(option.mode.label) (saved for next launch). Delivered and analyzed fps show below after a second."
+            }
+        }
+    }
+
+    /// PV-501: re-applies the saved capture mode at launch. An unsupported saved mode falls back to
+    /// the known-working mode with the reason; the saved choice is kept so it returns if it becomes
+    /// available again (another camera, OS update).
+    func restoreCaptureSettings() {
+        let saved = captureSettings.modeID
+        guard saved != CaptureMode.knownWorking.id else { return }
+        camera.captureModeOptions { [weak self] opts in
+            guard let self else { return }
+            self.captureOptions = opts
+            guard let r = CaptureModeCatalog.resolve(savedModeID: saved, options: opts) else {
+                self.modeMessage = "No usable camera mode found"
+                return
+            }
+            if let why = r.fallbackReason {
+                self.modeMessage = "Saved mode not restored: \(why). Using \(r.option.mode.label)."
+                self.showToast("Camera: \(why)")
+            }
+            if r.option.mode != .knownWorking { self.applyCaptureMode(r.option, persist: r.fallbackReason == nil) }
         }
     }
 
