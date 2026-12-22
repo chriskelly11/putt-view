@@ -12,6 +12,7 @@ Read this first on resume, then only the relevant ticket in `docs/Putting-v0.3-C
 | Checkpoint B | tested SHA `62e0a64` (CI run 50719705102) |
 | Checkpoint C | tested SHA `444951b` (CI run 50721859621) |
 | v0.4 field fixes | branch `feature/v0.4-field-fixes` (from v0.3, not merged); see "v0.4 field fixes" below |
+| Tracking audit | `docs/TRACKING-AUDIT.md` (2026-12-22): why normal putts are missed, limits, fix plan. No code changed |
 
 ## Checkpoint A: count bug fix + camera-first overlay
 
