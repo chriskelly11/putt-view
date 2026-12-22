@@ -13,6 +13,7 @@ struct SetupView: View {
         NavigationStack {
             Form {
                 captureSection
+                exposureSection
                 researchSection
                 measurementSection
                 rehearsalSection
@@ -73,6 +74,35 @@ struct SetupView: View {
             Text("Capture mode")
         } footer: {
             Text("Modes this camera does not report are disabled with the reason. The applied mode is saved and restored at launch; if it can't be restored, the app uses 1080p / 30 fps and says why. Requested, delivered and analyzed rates can differ.")
+        }
+    }
+
+    /// PV-503 exposure choice.
+    private var exposureSection: some View {
+        let diag = viewModel.stats.diagnostics
+        return Section {
+            Picker("Exposure", selection: Binding(get: { viewModel.captureSettings.exposure },
+                                                  set: { viewModel.setExposure($0) })) {
+                ForEach(ExposureSetting.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if let p = diag.exposurePlan {
+                Text("Now: \(p.summary)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(p.lowLight ? .orange : .primary)
+            } else if !diag.settling.isEmpty {
+                Text("Now: \(diag.settling)…").font(.caption)
+            }
+            if let p = diag.exposurePlan, p.lowLight {
+                Label("Not enough light for \(p.setting.label). Add light on the mat or pick a slower exposure.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Exposure")
+        } footer: {
+            Text("A shorter exposure freezes a rolling ball; the app raises ISO to keep the image as bright as Auto would. Auto lets the camera choose (fast putts may blur indoors). Changing it settles the camera and relearns the mat (about a second; keep the square empty or the ball still).")
         }
     }
 

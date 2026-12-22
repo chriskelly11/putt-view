@@ -155,6 +155,16 @@ final class CounterViewModel: ObservableObject {
             if let d = captureSettings.encoded() { UserDefaults.standard.set(d, forKey: CaptureSettings.storageKey) }
         }
     }
+    /// PV-503: a low-light warning is shown once per exposure plan, not every stats tick.
+    private var lowLightWarned = false
+
+    /// PV-503: Auto or a fixed shutter time; saved, then exposure re-settles and the mat is relearned.
+    func setExposure(_ e: ExposureSetting) {
+        guard e != captureSettings.exposure else { return }
+        captureSettings.exposure = e
+        lowLightWarned = false
+        camera.setExposureSetting(e)
+    }
     @Published var modeMessage: String?
     @Published var showFrameGuides = false
     @Published var exportInProgress = false
@@ -295,6 +305,7 @@ final class CounterViewModel: ObservableObject {
                     return
                 }
                 do {
+                    self.camera.setExposureSetting(self.captureSettings.exposure)
                     try self.camera.configure()
                     self.previewLayer?.session = self.camera.session
                     self.camera.start()
@@ -506,6 +517,15 @@ final class CounterViewModel: ObservableObject {
     private func update(_ s: DetectorStats) {
         let firstBuffer = stats.bufferSize.x == 0 && s.bufferSize.x > 0
         stats = s
+        if let p = s.diagnostics.exposurePlan {
+            if p.lowLight, !lowLightWarned {
+                lowLightWarned = true
+                showToast(String(format: "Low light for %@: image %.0f%% darker. Add light or pick a slower exposure.",
+                                 p.setting.label, (1 - p.brightnessRatio) * 100))
+            } else if !p.lowLight {
+                lowLightWarned = false
+            }
+        }
         if firstBuffer || !zonePushedWithMapping { if mapping != nil { pushZone() } }
         if useLayerConversion, let layer = previewLayer {
             ballRect = s.ball.map { b in
@@ -672,6 +692,9 @@ final class CounterViewModel: ObservableObject {
                 notes: ["deviceModelIdentifier": Self.machineIdentifier(),
                         "systemVersion": UIDevice.current.systemVersion,
                         "mappingCheck": self.mappingCheck,
+                        "exposureSetting": self.captureSettings.exposure.label,
+                        "exposurePlan": self.stats.diagnostics.exposurePlan?.summary ?? "none",
+                        "captureMode": self.activeModeID,
                         "visionTrajectory": "\(self.trajectoryConfirmed) of \(self.autoCountsThisRun) counted putts",
                         "aimScreen": self.aim.rawValue,
                         "aimViewVector": self.aimViewVector.map { String(format: "%.4f,%.4f", $0.x, $0.y) } ?? "any",

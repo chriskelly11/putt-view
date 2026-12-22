@@ -110,6 +110,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var activeFormatText = ""
     /// PV-502: mean research-recorder time per recorded frame (append + frame bookkeeping), seconds.
     private var avgRecorderSeconds = 0.0
+    // PV-503 exposure. Touched only on the frame queue.
+    private var exposureSetting: ExposureSetting = .auto
+    private var settler = ExposureSettler()
+    private var exposurePlan: ExposurePlan?
     var onResearch: ((ResearchStatus) -> Void)?
 
     // MARK: - Setup
@@ -191,6 +195,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func relearnMat() {
         frameQueue.async { self.detector.requestRelearn() }
+    }
+
+    /// PV-503: Auto or a fixed shutter time. A change re-settles exposure and relearns the mat.
+    func setExposureSetting(_ setting: ExposureSetting) {
+        frameQueue.async {
+            guard setting != self.exposureSetting else { return }
+            self.exposureSetting = setting
+            self.detector.requestRelearn()
+        }
     }
 
     func setBrightnessDelta(_ delta: Int) {
@@ -388,7 +401,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 desc.exposureSeconds = d.exposureDuration.seconds
                 desc.iso = Double(d.iso)
                 desc.lensPosition = Double(d.lensPosition)
-                desc.exposureLocked = d.exposureMode == .locked
+                desc.exposureLocked = d.exposureMode == .locked || d.exposureMode == .custom
             }
             let codec = self.recorderCodec
             desc.codec = codec
@@ -398,27 +411,76 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private var recorderCodec: String { frameQueue.sync { recorder?.codec ?? "h264" } }
 
-    /// Locks exposure, white balance and focus once the mat is learned, so brightness
-    /// doesn't drift when a ball, putter or golfer moves through the frame.
-    private func setCameraLocked(_ locked: Bool) {
+    // MARK: - Exposure (PV-503)
+
+    private func perform(_ action: ExposureSettler.Action, at t: Double) {
+        switch action {
+        case .unlockAuto: unlockCamera()
+        case .applyFinalExposure: applyFinalExposure(exposureSetting, at: t)
+        case .ready(let at): detector.cameraReady(at: at)
+        }
+    }
+
+    /// Continuous auto exposure, white balance and focus while settling.
+    private func unlockCamera() {
         sessionQueue.async {
             guard let d = self.device else { return }
             do {
                 try d.lockForConfiguration()
-                if locked {
-                    if d.isExposureModeSupported(.locked) { d.exposureMode = .locked }
-                    if d.isWhiteBalanceModeSupported(.locked) { d.whiteBalanceMode = .locked }
-                    if d.isFocusModeSupported(.locked) { d.focusMode = .locked }
-                } else {
-                    if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
-                    if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
-                        d.whiteBalanceMode = .continuousAutoWhiteBalance
-                    }
-                    if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+                if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+                if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                    d.whiteBalanceMode = .continuousAutoWhiteBalance
                 }
+                if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
                 d.unlockForConfiguration()
             } catch {
                 // Leave the camera as it is; detection still works, just less steadily.
+            }
+        }
+    }
+
+    /// Reads where auto exposure settled, plans the final exposure within the format's limits and the
+    /// frame interval (ISO compensates a shorter shutter), applies it and locks white balance and focus,
+    /// so brightness doesn't drift when a ball, putter or golfer moves through the frame. Auto keeps
+    /// auto's own values, frozen. The device's sync time tells the settler which frames carry it.
+    private func applyFinalExposure(_ setting: ExposureSetting, at t: Double) {
+        sessionQueue.async {
+            guard let d = self.device else {
+                self.frameQueue.async { self.settler.applied(syncTime: nil, now: self.lastFrameTime) }
+                return
+            }
+            let f = d.activeFormat
+            let limits = ExposureLimits(minSeconds: f.minExposureDuration.seconds, maxSeconds: f.maxExposureDuration.seconds,
+                                        minISO: Double(f.minISO), maxISO: Double(f.maxISO))
+            let frameSeconds = d.activeVideoMinFrameDuration.seconds
+            let plan = ExposurePlanner.plan(setting: setting, autoSeconds: d.exposureDuration.seconds,
+                                            autoISO: Double(d.iso), limits: limits,
+                                            frameSeconds: frameSeconds.isFinite ? frameSeconds : 0)
+            do {
+                try d.lockForConfiguration()
+                var confirmed = false
+                if d.isExposureModeSupported(.custom) {
+                    let duration = CMTime(seconds: plan.seconds, preferredTimescale: 1_000_000_000)
+                    d.setExposureModeCustom(duration: duration, iso: Float(plan.iso)) { sync in
+                        let syncSeconds = sync.isValid ? sync.seconds : nil
+                        self.frameQueue.async { self.settler.applied(syncTime: syncSeconds, now: self.lastFrameTime) }
+                    }
+                    confirmed = true
+                } else if d.isExposureModeSupported(.locked) {
+                    d.exposureMode = .locked
+                }
+                if d.isWhiteBalanceModeSupported(.locked) { d.whiteBalanceMode = .locked }
+                if d.isFocusModeSupported(.locked) { d.focusMode = .locked }
+                d.unlockForConfiguration()
+                self.frameQueue.async {
+                    self.exposurePlan = plan
+                    if !confirmed { self.settler.applied(syncTime: nil, now: self.lastFrameTime) }
+                }
+            } catch {
+                self.frameQueue.async {
+                    self.exposurePlan = nil
+                    self.settler.applied(syncTime: nil, now: self.lastFrameTime)
+                }
             }
         }
     }
@@ -437,6 +499,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         var recorderSeconds = CACurrentMediaTime() - recStarted
 
         // 2. Analysis, every frame unless detection cannot keep up (then every Nth, logged).
+        // PV-503: time-based exposure settling (reads the device only while auto is settling).
+        if let action = settler.frame(at: t, autoAdjusting: settler.isAutoSettling && (device?.isAdjustingExposure ?? false)) {
+            perform(action, at: t)
+        }
+
         frameCounter += 1
         deliveredMeter.record(t)
         let analyze = frameCounter % analysisStride == 0
@@ -468,9 +535,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
 
-            if let lock = frame.cameraLock {
-                if !lock { trajectoryRequest = nil }
-                setCameraLocked(lock)
+            if frame.cameraLock == false {
+                // Learning (re)started: settle exposure first; the detector waits for .ready.
+                trajectoryRequest = nil
+                exposurePlan = nil
+                perform(settler.begin(at: t), at: t)
             }
 
             let squarePx = Rect(x: Double(zone.minX) * Double(width), y: Double(zone.minY) * Double(height),
@@ -542,6 +611,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             diag.thermal = Self.thermalLevel(ProcessInfo.processInfo.thermalState)
             diag.format = activeFormatText
+            diag.exposureSetting = exposureSetting
+            diag.exposurePlan = exposurePlan
+            diag.exposureTimedOut = settler.timedOut
+            if detector.phase == .learning {
+                diag.settling = settler.isReady ? "learning mat" : "settling exposure"
+            }
             stats.diagnostics = diag
             stats.follow = c.followTrack.map(\.center)
             stats.followAttemptID = c.followAttemptID

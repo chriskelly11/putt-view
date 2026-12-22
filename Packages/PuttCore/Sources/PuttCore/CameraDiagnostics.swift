@@ -26,6 +26,12 @@ public struct CameraDiagnostics: Equatable, Sendable {
     public var thermal: ThermalLevel = .unknown
     /// Active format as read back from the device.
     public var format = ""
+    /// PV-503: the exposure choice, the plan applied for it, and whether applying timed out.
+    public var exposureSetting: ExposureSetting = .auto
+    public var exposurePlan: ExposurePlan?
+    public var exposureTimedOut = false
+    /// "settling exposure" / "learning mat" while the detector isn't active yet; empty otherwise.
+    public var settling = ""
 
     public init() {}
 
@@ -56,6 +62,13 @@ public struct CameraDiagnostics: Equatable, Sendable {
         if rates.delivered > 0, !rates.analyzingEveryFrame {
             w.append(String(format: "Analyzing %.0f of %.0f fps (every %d frames)", rates.analyzed, rates.delivered, stride))
         }
+        if let p = exposurePlan, p.lowLight {
+            w.append(String(format: "Low light for %@: image %.0f%% darker than auto. Add light or pick a slower exposure",
+                            p.setting.label, (1 - p.brightnessRatio) * 100))
+        }
+        if exposureTimedOut {
+            w.append("Exposure did not confirm in time; it may not be final")
+        }
         if let e = exposureSeconds, e > Self.blurWarningSeconds {
             w.append("Exposure \(Self.exposureText(e)) s: fast putts will blur")
         }
@@ -70,12 +83,16 @@ public struct CameraDiagnostics: Equatable, Sendable {
         var lines = [
             String(format: "Rates: requested %.0f · delivered %.1f · analyzed %.1f fps · every %d frame(s)",
                    rates.requested, rates.delivered, rates.analyzed, stride),
-            "Exposure \(Self.exposureText(exposureSeconds)) s · ISO \(iso.map { String(format: "%.0f", $0) } ?? "–")",
+            "Exposure \(Self.exposureText(exposureSeconds)) s · ISO \(iso.map { String(format: "%.0f", $0) } ?? "–")"
+                + " · setting \(exposureSetting.label)" + (settling.isEmpty ? "" : " · \(settling)"),
             String(format: "Processing: analysis %.2f ms/frame · recorder %@", analysisMs,
                    recording ? String(format: "%.2f ms/frame", recorderMs) : "off"),
             "Dropped by camera: \(cameraDrops)",
             "Thermal: \(thermal.rawValue)"
         ]
+        if let p = exposurePlan {
+            lines.append("Exposure plan: \(p.summary) (auto was \(Self.exposureText(p.autoSeconds)) at ISO \(Int(p.autoISO.rounded())))")
+        }
         if !format.isEmpty { lines.append("Format: \(format)") }
         return lines
     }

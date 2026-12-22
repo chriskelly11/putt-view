@@ -37,16 +37,20 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
 
     /// `CaptureMode.id` of the chosen mode.
     public var modeID: String
+    /// PV-503 exposure choice.
+    public var exposure: ExposureSetting
 
-    public init(modeID: String = CaptureMode.knownWorking.id) {
+    public init(modeID: String = CaptureMode.knownWorking.id, exposure: ExposureSetting = .auto) {
         self.modeID = modeID
+        self.exposure = exposure
     }
 
-    private enum CodingKeys: String, CodingKey { case modeID }
+    private enum CodingKeys: String, CodingKey { case modeID, exposure }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         modeID = (try? c.decodeIfPresent(String.self, forKey: .modeID)) ?? CaptureMode.knownWorking.id
+        exposure = (try? c.decodeIfPresent(ExposureSetting.self, forKey: .exposure)) ?? .auto
     }
 
     /// Settings from stored data; defaults when there is none or it cannot be read.

@@ -179,4 +179,153 @@ final class CameraFoundationTests: XCTestCase {
         d.recording = false
         XCTAssertTrue(d.detailLines.joined().contains("recorder off"))
     }
+
+    // MARK: - PV-503 exposure management
+
+    private let limits = ExposureLimits(minSeconds: 1.0 / 50_000, maxSeconds: 1.0 / 3, minISO: 32, maxISO: 3072)
+
+    func testAutoKeepsWhatAutoExposureChose() {
+        let p = ExposurePlanner.plan(setting: .auto, autoSeconds: 1.0 / 60, autoISO: 400, limits: limits,
+                                     frameSeconds: 1.0 / 30)
+        XCTAssertEqual(p.seconds, 1.0 / 60, accuracy: 1e-9)
+        XCTAssertEqual(p.iso, 400, accuracy: 1e-6)
+        XCTAssertEqual(p.brightnessRatio, 1, accuracy: 1e-9)
+        XCTAssertFalse(p.lowLight)
+        XCTAssertNil(p.targetSeconds)
+    }
+
+    func testFixedShutterCompensatesWithISO() {
+        // Auto 1/100 at ISO 100 → 1/1000 needs ISO 1000 for the same brightness.
+        let p = ExposurePlanner.plan(setting: .s1000, autoSeconds: 1.0 / 100, autoISO: 100, limits: limits,
+                                     frameSeconds: 1.0 / 240)
+        XCTAssertEqual(p.seconds, 1.0 / 1000, accuracy: 1e-9)
+        XCTAssertEqual(p.iso, 1000, accuracy: 0.01)
+        XCTAssertEqual(p.brightnessRatio, 1, accuracy: 1e-6)
+        XCTAssertFalse(p.isoClamped)
+        XCTAssertFalse(p.lowLight)
+        XCTAssertEqual(p.summary, "1/1000 at ISO 1000")
+    }
+
+    func testInsufficientLightIsFlaggedWhenISOHitsTheLimit() {
+        // Dim room: auto 1/30 at ISO 800 → 1/2000 would need ISO 53,333; the sensor stops at 3072.
+        let p = ExposurePlanner.plan(setting: .s2000, autoSeconds: 1.0 / 30, autoISO: 800, limits: limits,
+                                     frameSeconds: 1.0 / 30)
+        XCTAssertEqual(p.iso, 3072, accuracy: 1e-6)
+        XCTAssertTrue(p.isoClamped)
+        XCTAssertTrue(p.lowLight)
+        XCTAssertEqual(p.brightnessRatio, (1.0 / 2000 * 3072) / (1.0 / 30 * 800), accuracy: 1e-9)
+        XCTAssertTrue(p.summary.contains("(max)") && p.summary.contains("darker"), p.summary)
+        // Diagnostics turn it into a warning.
+        var d = CameraDiagnostics()
+        d.exposurePlan = p
+        XCTAssertTrue(d.warnings.contains { $0.hasPrefix("Low light for 1/2000") }, "\(d.warnings)")
+    }
+
+    func testShutterRespectsHardwareAndFrameInterval() {
+        // A format that can't go shorter than 1/1000.
+        let slow = ExposureLimits(minSeconds: 1.0 / 1000, maxSeconds: 0.5, minISO: 50, maxISO: 6400)
+        let p = ExposurePlanner.plan(setting: .s2000, autoSeconds: 1.0 / 250, autoISO: 100, limits: slow,
+                                     frameSeconds: 1.0 / 240)
+        XCTAssertEqual(p.seconds, 1.0 / 1000, accuracy: 1e-9)
+        XCTAssertTrue(p.durationClamped)
+        XCTAssertTrue(p.summary.contains("asked 1/2000"), p.summary)
+        // Auto can never exceed the frame interval (that would lower the frame rate).
+        let a = ExposurePlanner.plan(setting: .auto, autoSeconds: 1.0 / 30, autoISO: 200, limits: limits,
+                                     frameSeconds: 1.0 / 240)
+        XCTAssertLessThanOrEqual(a.seconds, 1.0 / 240 + 1e-12)
+        XCTAssertEqual(a.iso, min(3072, 200 * 8), accuracy: 0.01, "ISO raised to keep brightness")
+        // Bright light: ISO would go below the minimum.
+        let b = ExposurePlanner.plan(setting: .s500, autoSeconds: 1.0 / 8000, autoISO: 32, limits: limits,
+                                     frameSeconds: 1.0 / 30)
+        XCTAssertEqual(b.iso, 32, accuracy: 1e-9)
+        XCTAssertTrue(b.isoClamped)
+        XCTAssertGreaterThan(b.brightnessRatio, 1)
+        XCTAssertFalse(b.lowLight)
+    }
+
+    func testSettlerIsTimeBasedNotFrameBased() {
+        // Same settling time at 30 and 240 fps.
+        for fps in [30.0, 240.0] {
+            var s = ExposureSettler()
+            XCTAssertEqual(s.begin(at: 10), .unlockAuto)
+            var applyAt: Double?
+            var t = 10.0
+            while t < 13, applyAt == nil {
+                t += 1 / fps
+                if s.frame(at: t, autoAdjusting: false) == .applyFinalExposure { applyAt = t }
+            }
+            XCTAssertEqual(try XCTUnwrap(applyAt) - 10, 0.5, accuracy: 1 / fps + 1e-9, "fps \(fps)")
+        }
+    }
+
+    func testSettlerWaitsWhileAutoIsAdjustingButNotForever() {
+        var s = ExposureSettler()
+        _ = s.begin(at: 0)
+        XCTAssertNil(s.frame(at: 0.6, autoAdjusting: true), "still adjusting after the minimum")
+        XCTAssertNil(s.frame(at: 1.9, autoAdjusting: true))
+        XCTAssertEqual(s.frame(at: 2.0, autoAdjusting: true), .applyFinalExposure, "maximum reached")
+    }
+
+    func testReadyOnlyAfterFramesCarryTheFinalExposure() {
+        var s = ExposureSettler()
+        _ = s.begin(at: 0)
+        XCTAssertEqual(s.frame(at: 0.5, autoAdjusting: false), .applyFinalExposure)
+        XCTAssertNil(s.frame(at: 0.55, autoAdjusting: false), "not confirmed yet")
+        s.applied(syncTime: 0.62, now: 0.56)
+        XCTAssertNil(s.frame(at: 0.65, autoAdjusting: false), "before sync + settle")
+        XCTAssertEqual(s.frame(at: 0.73, autoAdjusting: false), .ready(at: 0.73))
+        XCTAssertTrue(s.isReady)
+        XCTAssertFalse(s.timedOut)
+        XCTAssertNil(s.frame(at: 0.8, autoAdjusting: false))
+        // Restart (relearn) starts over.
+        XCTAssertEqual(s.begin(at: 5), .unlockAuto)
+        XCTAssertFalse(s.isReady)
+    }
+
+    func testApplyTimeoutStillEndsSettling() {
+        var s = ExposureSettler()
+        _ = s.begin(at: 0)
+        _ = s.frame(at: 0.5, autoAdjusting: false)
+        XCTAssertNil(s.frame(at: 1.4, autoAdjusting: false))
+        XCTAssertEqual(s.frame(at: 1.5, autoAdjusting: false), .ready(at: 1.5))
+        XCTAssertTrue(s.timedOut)
+        // A confirmation arriving late is ignored.
+        s.applied(syncTime: 1.6, now: 1.6)
+        XCTAssertTrue(s.isReady)
+    }
+
+    func testLearningStartsOnlyUnderTheFinalExposure() {
+        var w = LearningWindow()
+        XCTAssertFalse(w.accept(1.0), "camera not ready: nothing averaged")
+        w.cameraReady(at: 2.0)
+        XCTAssertFalse(w.accept(1.99), "frame from before the final exposure")
+        // At 240 fps, 20 frames take 83 ms: the 0.3 s minimum decides.
+        var t = 2.0
+        while !w.isComplete(at: t) {
+            XCTAssertTrue(w.accept(t))
+            t += 1.0 / 240
+        }
+        XCTAssertEqual(t - 2.0, 0.3, accuracy: 1.0 / 240 + 1e-9)
+        XCTAssertGreaterThanOrEqual(w.frames, 72)
+        // At 30 fps, 20 frames take 0.63 s: the frame minimum decides.
+        var slow = LearningWindow()
+        slow.cameraReady(at: 0)
+        var u = 0.0
+        while !slow.isComplete(at: u) { _ = slow.accept(u); u += 1.0 / 30 }
+        XCTAssertEqual(slow.frames, 20)
+        w.reset()
+        XCTAssertNil(w.cameraReadyAt)
+        XCTAssertFalse(w.accept(10))
+    }
+
+    func testExposureSettingIsSavedAndOldSettingsDefaultToAuto() {
+        let s = CaptureSettings(modeID: "1920x1080@240", exposure: .s1000)
+        XCTAssertEqual(CaptureSettings.load(s.encoded()), s)
+        // Settings saved by PV-501 (no exposure key) keep their mode and get Auto.
+        let old = CaptureSettings.load(Data(#"{"modeID":"1920x1080@120"}"#.utf8))
+        XCTAssertEqual(old.modeID, "1920x1080@120")
+        XCTAssertEqual(old.exposure, .auto)
+        XCTAssertEqual(CaptureSettings.load(Data(#"{"modeID":"1920x1080@120","exposure":"1/4"}"#.utf8)).exposure, .auto)
+        XCTAssertEqual(ExposureSetting.allCases.map(\.label), ["Auto", "1/500", "1/1000", "1/2000"])
+    }
 }

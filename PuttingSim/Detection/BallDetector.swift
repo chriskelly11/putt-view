@@ -14,7 +14,8 @@ struct DetectorFrame {
     var status: FrameStatus
     /// Ball-like regions in the acquisition ROI, in buffer pixels.
     var candidates: [BallCandidate]
-    /// true = lock exposure/focus/white balance, false = unlock, nil = no change.
+    /// false = learning started: unlock and settle exposure (PV-503). nil = no change.
+    /// (The final exposure is applied by CameraController before learning, so true is no longer sent.)
     var cameraLock: Bool?
 }
 
@@ -80,7 +81,8 @@ final class BallDetector {
     private var sceneRef: [UInt8]?
 
     private var needsRelearn = true
-    private var learnFrames = 0
+    /// PV-503: learning waits for the camera's final exposure, then averages ≥20 frames and ≥0.3 s.
+    private var learning = LearningWindow()
     private var bigChangeSince: Double?
     /// Ball diameter at the last address, in grid cells, to reject much bigger/smaller regions.
     private var expectedDiameterCells: Double?
@@ -94,6 +96,9 @@ final class BallDetector {
     }
 
     func requestRelearn() { needsRelearn = true }
+
+    /// The camera's final exposure is on frames from `t` on (PV-503); learning may start.
+    func cameraReady(at t: Double) { learning.cameraReady(at: t) }
 
     /// Called when the classifier arms on a ball (diameter in buffer pixels).
     func setExpectedBallDiameter(_ px: Double?) {
@@ -162,7 +167,7 @@ final class BallDetector {
         sampleZone(luma: luma, x0: roiPx.x, y0: roiPx.y, zw: roiPx.w, zh: roiPx.h, bytesPerRow: bytesPerRow)
         computeBackground()
 
-        if phase == .learning { return learnStep() }
+        if phase == .learning { return learnStep(at: t) }
 
         buildMask(useBaseline: true)
         openMask()
@@ -183,20 +188,21 @@ final class BallDetector {
 
     // MARK: - Learning
 
+    /// Starts learning and asks the camera to settle exposure (cameraLock false = unlock and settle).
     private func beginLearning() -> DetectorFrame {
         phase = .learning
-        learnFrames = 0
+        learning.reset()
         baseline = []
         accum = [Float](repeating: 0, count: gw * gh)
         return DetectorFrame(status: .unavailable, candidates: [], cameraLock: false)
     }
 
-    /// First 12 frames: let auto-exposure settle. Next 20: average the empty ROI,
-    /// replacing any ball-like region with the background level so a ball sitting in the
-    /// square while learning doesn't become part of "empty".
-    private func learnStep() -> DetectorFrame {
-        learnFrames += 1
-        guard learnFrames > 12, accum.count == cur.count else {
+    /// Waits until the camera reports its final exposure (time-based settling in CameraController),
+    /// then averages the empty ROI over at least 20 frames and 0.3 s, replacing any ball-like region
+    /// with the background level so a ball sitting in the square while learning doesn't become part
+    /// of "empty". The averaging itself is unchanged from v0.3.
+    private func learnStep(at t: Double) -> DetectorFrame {
+        guard accum.count == cur.count, learning.accept(t) else {
             return DetectorFrame(status: .unavailable, candidates: [], cameraLock: nil)
         }
 
@@ -211,11 +217,12 @@ final class BallDetector {
             accum[k] += ballIDs.contains(labels[k]) ? bg : Float(cur[k])
         }
 
-        if learnFrames >= 32 {
-            baseline = accum.map { $0 / 20 }
+        if learning.isComplete(at: t) {
+            let n = Float(max(1, learning.frames))
+            baseline = accum.map { $0 / n }
             sceneRef = global
             phase = .active
-            return DetectorFrame(status: .unavailable, candidates: [], cameraLock: true)
+            return DetectorFrame(status: .unavailable, candidates: [], cameraLock: nil)
         }
         return DetectorFrame(status: .unavailable, candidates: [], cameraLock: nil)
     }
