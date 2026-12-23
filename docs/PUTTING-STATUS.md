@@ -201,4 +201,4 @@ Build and test commands: `replay/README.md`.
 Steps for building, sideloading with Sideloadly and the phone test checklist are in `README.md`. Update them whenever the branch, workflow or checklist changes.
 
 ## Next ticket
-Chris's Block 0 camera check on the v0.5 Pass A build, then the next pass: research recording, diagnostic exports and offline video replay (not started). PV-039 (markerless vs three markers) is still deferred.
+Chris runs the v0.5 test walkthrough (Claude doc, private to Chris: https://claude.ai/artifact/83RSwuBFhXh4BBkVr3VjeQ; same steps as Block 0 plus a speed ladder, false counts and an exposure comparison at 240 fps). Its misses and saved clips choose the first counting-rule change. Then the next pass: research recording, diagnostic exports and offline video replay (not started). PV-039 (markerless vs three markers) is still deferred.
