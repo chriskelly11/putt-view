@@ -13,6 +13,7 @@ Read this first on resume, then only the relevant ticket in `docs/Putting-v0.3-C
 | Checkpoint C | tested SHA `444951b` (CI run 50721859621) |
 | v0.4 field fixes | branch `feature/v0.4-field-fixes` (from v0.3, not merged); see "v0.4 field fixes" below |
 | Tracking audit | `docs/TRACKING-AUDIT.md` (2026-12-22): why normal putts are missed, limits, fix plan. No code changed |
+| C++ replay audit | `docs/REPLAY-AUDIT.md` (2026-12-23): what `replay/` does today (coordinate math only), what is missing for offline detection experiments. No code changed |
 | v0.5 Pass A camera foundation | branch `feature/v0.5-camera-foundation` (from the audit commit `7f14fca`, not merged); see "v0.5 Pass A" below |
 
 ## Checkpoint A: count bug fix + camera-first overlay
