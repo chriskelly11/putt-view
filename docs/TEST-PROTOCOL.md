@@ -1,4 +1,4 @@
-# Phone test protocol (v0.3, camera check added in v0.5)
+# Phone test protocol (v0.3, camera check added in v0.5, putter check in v0.6)
 
 How to collect test data Claude can actually analyse. Each block below is a separate session with one export, so every result maps to a known test. Build and install steps are in `README.md`.
 
@@ -81,6 +81,15 @@ Then separately: one putt, then **More → Save recent attempt** to check manual
 ## Block 5: Mode comparison (only after blocks 1–4 look good)
 
 For each mode the Setup list allows (e.g. 1080p / 60, 1080p / 120, 1080p / 240, 4K / 30): **Apply**, wait for **REC**, putt **5 medium** putts, **End & export**. In your notes, write the mode and the requested / delivered / analyzed fps from the small line under REC or the **Camera** section of **ⓘ**.
+
+## Block 6: v0.6 putter check (about 30 minutes)
+
+Build 0.6.0 (4) (check it in iPhone Settings → General → iPhone Storage → the app, or in the export manifest `appVersion`). Settings: REC on, exposure 1/1000, aim set (tap "Use it" when the app suggests one, or set it yourself).
+1. 10 normal 6-foot putts with your usual putter. Target: 10 counts, straight line each time.
+2. 10 putts with a different putter (white or chrome heads and white alignment lines are the interesting ones). Target: 10 counts.
+3. 10 fake moves, then let the ball sit: set the putter head over the back of the ball and hold it there 2 s; waggle behind the ball; nudge the ball an inch with the putter; pick the ball up and put it back; step onto the mat in view. Target: 0 counts.
+4. Note any miss or extra count with the putt number shown on screen.
+5. Export and send only: frames.csv, events.csv, attempts.csv, decisions.csv, tracks.csv, manifest.json. Videos only if asked.
 
 ## Getting the data to the PC
 

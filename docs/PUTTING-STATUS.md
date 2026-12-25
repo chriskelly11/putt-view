@@ -15,6 +15,7 @@ Read this first on resume, then only the relevant ticket in `docs/Putting-v0.3-C
 | Tracking audit | `docs/TRACKING-AUDIT.md` (2026-12-22): why normal putts are missed, limits, fix plan. No code changed |
 | C++ replay audit | `docs/REPLAY-AUDIT.md` (2026-12-23): what `replay/` does today (coordinate math only), what is missing for offline detection experiments. No code changed |
 | v0.5 Pass A camera foundation | branch `feature/v0.5-camera-foundation` (from the audit commit `7f14fca`, not merged); see "v0.5 Pass A" below |
+| v0.6 counting fixes | same branch, commit `25c100b`, app version 0.6.0 (4); see "v0.6 counting fixes" below |
 
 ## Checkpoint A: count bug fix + camera-first overlay
 
@@ -184,6 +185,32 @@ Spec: `docs/TRACKING-AUDIT.md` (sections on capture mode, exposure, stride and V
 
 **Device checks (Chris)**: see `docs/TEST-PROTOCOL.md` "Block 0: Camera check (v0.5)".
 
+## v0.6 counting fixes (branch `feature/v0.5-camera-foundation`, version 0.6.0 (4))
+
+Goal: a count you can trust on any putter. Driven by the 2026-12-21 field session (A93 counted by following the putter's stripes, A95 a false count with the putter over the ball, zigzag path line).
+
+**What changed**
+- No teleporting: a ball leaving the address starts from rest, so its first displaced observation must be within max(1 diameter, 120 diameters/s × time since it was last seen at the address). A putter feature that appears ~1.75 diameters away 4 ms after contact can no longer start an attempt. New `ClassifierConfig` fields: `launchMinStepDiameters`, `launchSpeedDiametersPerSecond`.
+- Must keep moving: a count (or off-aim review) also needs the ball to travel `confirmTravelDiameters` = 0.5 beyond its first displaced point. Something that appears displaced and then sits still or comes back never counts.
+- Hidden is not moved: while a track is not progressing, a ball seen back at the address ends it (returnedToAddress). If the tracked object stalls and its track began while the ball was hidden, the app looks for the ball again instead of settling a new address on that object.
+- Track switch: if the tracked object is not moving away and a ball-sized object is leaving the address farther along (within launch reach), the attempt follows it (`trackSwitched`, same attempt ID).
+- Putter-agnostic: none of these rules know what the putter looks like.
+- Detector: brightness-weighted sub-cell centre and area-based diameter (the bounding-box midpoint moved in ~4 px whole-cell steps, which made the path zigzag). On clip seg-00020 (A93, offline Python emulation, not the app), sideways wobble fell from 0.67 to 0.20 px SD.
+- Recording: frames.csv logs the follow-through ball after a count, so a clip keeps the whole roll (the replay's 0.2 s window is now really filled).
+- Path line drawn from a 3-point moving average; exports keep raw observations.
+
+**Evidence**
+| Kind | Result |
+| --- | --- |
+| Local | No Swift toolchain in the cloud container. Detector centre change checked with a Python emulation on one recorded clip (above). The classifier could not be replayed on the recorded session: frames.csv stores only the chosen ball, not every candidate. |
+| CI `swift test` + build | Run 51864004550 on `25c100b`: 105 tests, 0 failures (all 99 earlier tests unchanged and passing); iPhone build green, `PuttingSim-unsigned-ipa` 779,119 bytes; replay-cpp green on Windows and Linux. New `PutterFeatureTests` (synthetic, modelled on A93/A95, 30–240 fps): stripes behind the ball at contact → counts once following the ball, with and without aim; putter over the ball at address → no count, then a real putt counts; displaced-and-still object → no count; follow ball reported after a count; path smoothing. |
+| Physical device | **Pending**: tonight's test (TEST-PROTOCOL "Block 6"). |
+
+**Known risks**
+- If the putter covers the ball for 0.7 s or more with a bright ball-sized feature inside the square, the app can still settle on that feature (as before). The stricter rules make a count from it less likely but not impossible. Block 6 tests this directly.
+- Area-based diameter reads slightly smaller when the ball is partly covered, which changes the size checks a little compared with v0.5.
+- Diameter tolerance (35%) is unchanged; the A93 stripes were 25% smaller than the ball, so size alone does not reject them on this putter.
+
 ## Data schema
 **Checkpoint A event log (More → Export event log), schemaVersion 1**
 - `decisions.csv`: time_s (capture PTS), from, to, attempt_id, confidence, movement_diam, reason.
@@ -210,4 +237,4 @@ Build and test commands: `replay/README.md`.
 Steps for building, sideloading with Sideloadly and the phone test checklist are in `README.md`. Update them whenever the branch, workflow or checklist changes.
 
 ## Next ticket
-Chris runs the v0.5 test walkthrough (Claude doc, private to Chris: https://claude.ai/artifact/83RSwuBFhXh4BBkVr3VjeQ; same steps as Block 0 plus a speed ladder, false counts and an exposure comparison at 240 fps). Its misses and saved clips choose the first counting-rule change. Then the next pass: research recording, diagnostic exports and offline video replay (not started). PV-039 (markerless vs three markers) is still deferred.
+Chris runs TEST-PROTOCOL "Block 6: v0.6 putter check" on 0.6.0 (4) with REC on: 10 putts with the usual putter, 10 with another putter, 10 fake moves. Pass: 20/20 real putts counted, 0/10 fake moves counted, straight path line. Then step 2 of the goal ladder: real ball speed and start direction (ball as the ruler, tape-measure check).
