@@ -576,7 +576,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         // 3. Frame mapping for the clip (what was written + what was seen on it).
         if let r = recorder, let at = recorded {
             let mapStarted = CACurrentMediaTime()
-            r.frameRecorded(at, pts: pts, analyzed: analyze, ball: analyze ? engine.classifier.currentBall : nil,
+            r.frameRecorded(at, pts: pts, analyzed: analyze, ball: analyze ? (engine.classifier.currentBall ?? engine.classifier.followBall) : nil,
                             candidates: candidateCount)
             recorderSeconds += CACurrentMediaTime() - mapStarted
         }

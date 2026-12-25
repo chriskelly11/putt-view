@@ -549,7 +549,7 @@ final class CounterViewModel: ObservableObject {
         let o = path.opacity(at: t)
         pathOpacity = o
         pathOutcome = path.outcome
-        pathPoints = o > 0 ? path.points.compactMap(viewPoint(fromBuffer:)) : []
+        pathPoints = o > 0 ? path.displayPoints.compactMap(viewPoint(fromBuffer:)) : []
         if o <= 0, path.endedAt != nil, resultCard != nil { resultCard = nil }
     }
 

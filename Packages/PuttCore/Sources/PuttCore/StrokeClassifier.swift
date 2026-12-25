@@ -53,6 +53,9 @@ public enum DecisionReason: String, Codable, Sendable {
     case lostDuringTrack
     case timeout
     case resetComplete
+    /// v0.6: the tracked object stopped progressing and the ball was seen leaving the address
+    /// elsewhere, so the attempt now follows that ball (same attempt ID, no count change).
+    case trackSwitched
 }
 
 /// The ball at rest, measured while settling.
@@ -179,6 +182,10 @@ public final class StrokeClassifier {
     public private(set) var address: Address?
     /// The ball the classifier is currently following (for the on-screen marker).
     public private(set) var currentBall: BallCandidate?
+    /// The ball matched on this frame by the follow-through (after a decision); nil otherwise.
+    /// Logged with each recorded frame so a clip keeps the whole roll, not only the frames before
+    /// the count (v0.6).
+    public private(set) var followBall: BallCandidate?
     /// The current candidate's track (address point first).
     public private(set) var track: [TrackPoint] = []
     /// The ball being followed after its decision (address point first); empty when none.
@@ -277,6 +284,7 @@ public final class StrokeClassifier {
             break
         }
         // Follow the last decided ball first, so a new arming on this frame ends it afterwards.
+        followBall = nil
         stepFollow(obs, &events)
 
         switch state {
@@ -386,6 +394,23 @@ public final class StrokeClassifier {
         abs(b.diameter / a.diameter - 1) <= config.diameterTolerance
     }
 
+    /// Farthest (in diameters) a ball leaving the address can be at time t: it starts from rest,
+    /// so it cannot be farther than a fast putt would have carried it since it was last seen there.
+    /// Capped at searchRadiusDiameters when starting an attempt; uncapped when deciding whether a
+    /// ball seen later is the one that left the address.
+    private func launchAllowance(at t: Double, capped: Bool = true) -> Double {
+        let carried = config.launchSpeedDiametersPerSecond * max(0, t - lastAddressTime)
+        let reach = max(config.launchMinStepDiameters, carried)
+        return capped ? min(config.searchRadiusDiameters, reach) : reach
+    }
+
+    /// How much farther from the address the track has moved since its first displaced point,
+    /// in diameters (negative if it came back).
+    private func travelSinceFirst(_ a: Address) -> Double {
+        guard track.count >= 2, let last = track.last else { return 0 }
+        return (last.center.distance(to: a.center) - track[1].center.distance(to: a.center)) / a.diameter
+    }
+
     private func stepArmed(_ obs: FrameObservation, _ events: inout [ClassifierEvent]) {
         guard let a = address else { transition(to: .search, at: obs.time, reason: .reset); return }
         let t = obs.time
@@ -400,7 +425,8 @@ public final class StrokeClassifier {
             return
         }
         // Ball displaced from the address: a candidate, never an immediate count.
-        if let moved = plausible.filter({ dist($0) <= config.searchRadiusDiameters }).min(by: { dist($0) < dist($1) }) {
+        let allowance = launchAllowance(at: t)
+        if let moved = plausible.filter({ dist($0) <= allowance }).min(by: { dist($0) < dist($1) }) {
             let id = nextAttemptID
             nextAttemptID += 1
             attemptID = id
@@ -447,6 +473,37 @@ public final class StrokeClassifier {
         let nearest = obs.candidates
             .filter { $0.center.distance(to: predicted) <= gate && $0.center.distance(to: last.center) <= maxStep }
             .min { $0.center.distance(to: predicted) < $1.center.distance(to: predicted) }
+
+        if travelSinceFirst(a) < config.confirmTravelDiameters {
+            // Not progressing yet (v0.6). The tracked object may not be the ball: a putter feature
+            // that appeared at contact, or the putter covering the ball at address.
+            func dist(_ b: BallCandidate) -> Double { b.center.distance(to: a.center) / a.diameter }
+            let lastDist = last.center.distance(to: a.center) / a.diameter
+            if let back = obs.candidates.filter({ isSameSize($0, a) && dist($0) <= a.jitterDiameters })
+                .min(by: { dist($0) < dist($1) }) {
+                // The ball is still (or again) at the address: whatever moved was not the ball.
+                currentBall = back
+                closeAttempt(.rejected, .returnedToAddress, at: t, &events)
+                lastSeen = t
+                lastAddressTime = t
+                transition(to: .armed, at: t, reason: .returnedToAddress)
+                return
+            }
+            let continuing = nearest.map { dist($0) > lastDist + 0.05 } ?? false
+            let allowance = launchAllowance(at: t, capped: false)
+            if !continuing, let leaving = obs.candidates.filter({
+                $0 != nearest && isSameSize($0, a) && dist($0) > lastDist + 0.1 && dist($0) <= allowance
+                    && $0.center.distance(to: last.center) > a.diameter
+            }).max(by: { dist($0) < dist($1) }) {
+                // The tracked object is not moving away, and a ball-sized object is leaving the
+                // address farther along, within reach of a ball launched from rest: follow it.
+                track = [track[0]]
+                maxForward = 0
+                transition(to: .candidate, at: t, reason: .trackSwitched, movement: dist(leaving))
+                addTrackPoint(leaving, obs, &events)
+                return
+            }
+        }
 
         if let b = nearest {
             if b.center.distance(to: a.center) / a.diameter <= a.jitterDiameters && isSameSize(b, a) {
@@ -505,6 +562,7 @@ public final class StrokeClassifier {
         maxForward = max(maxForward, m.forward)
         let displaced = track.count - 1
         let confirmD = config.confirmForwardDiameters
+        let travelled = travelSinceFirst(a) >= config.confirmTravelDiameters
 
         // Backwards (more than wrongDirectionDegrees from the aim, e.g. dragged back): not a putt.
         if target != nil, m.forward < -max(a.jitterDiameters, 0.5),
@@ -515,7 +573,7 @@ public final class StrokeClassifier {
         // Rolled a real distance but well off the aim: never a silent reject. Kept for review
         // (not counted) with its angle, so a wrong aim setting shows up instead of hiding putts.
         if let angle = m.angleDegrees, angle > config.maxOffTargetDegrees, m.net >= confirmD {
-            if displaced >= config.minTrackObservations {
+            if displaced >= config.minTrackObservations, travelled {
                 decide(.needsReview, .offTarget, at: t, &events)
             }
             return
@@ -524,7 +582,7 @@ public final class StrokeClassifier {
             rejectAndResettle(.reversal, obs, &events)
             return
         }
-        if m.forward >= confirmD, displaced >= config.minTrackObservations {
+        if m.forward >= confirmD, displaced >= config.minTrackObservations, travelled {
             if m.straightness >= config.minStraightness {
                 decide(.confirmed, .confirmed, at: t, &events)
             } else {
@@ -541,8 +599,19 @@ public final class StrokeClassifier {
                          pts.map(\.center.y).reduce(0, +) / Double(pts.count))
             let spread = pts.map { $0.center.distance(to: c) }.max() ?? 0
             if spread / a.diameter <= a.jitterDiameters {
+                // A nudge moves the ball continuously from the address. A track whose first point
+                // was already far away began while the ball was hidden (e.g. the putter over it):
+                // that object is not known to be the ball, so look for the ball again instead of
+                // settling on it (v0.6).
+                let continuous = track.count >= 2
+                    && track[1].center.distance(to: a.center) / a.diameter <= config.launchMinStepDiameters
                 closeAttempt(.rejected, .adjustment, at: t, &events)
-                beginSettling(pts, outsideAllowed: true, at: t, reason: .adjustment)
+                if continuous {
+                    beginSettling(pts, outsideAllowed: true, at: t, reason: .adjustment)
+                } else {
+                    transition(to: .search, at: t, reason: .adjustment)
+                    address = nil
+                }
             }
         }
     }
@@ -585,6 +654,7 @@ public final class StrokeClassifier {
             .filter { $0.center.distance(to: predicted) <= gate && $0.center.distance(to: last.center) <= maxStep }
             .min { $0.center.distance(to: predicted) < $1.center.distance(to: predicted) }
         if let b = nearest {
+            followBall = b
             f.points.append(TrackPoint(time: t, center: b.center, diameter: b.diameter))
             follow = f
             // At rest: every point of the last followStopWindow within followStopDiameters of their mean.

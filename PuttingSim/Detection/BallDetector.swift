@@ -89,6 +89,12 @@ final class BallDetector {
 
     private struct Region {
         var area = 0
+        /// Brightness-weighted sums over the region's cells (weight = brightness above the
+        /// threshold, at least 1), for a sub-cell center (v0.6: the bounding-box midpoint moved in
+        /// whole-cell steps of ~4 px, which made the path line zigzag).
+        var sumW = 0.0
+        var sumWX = 0.0
+        var sumWY = 0.0
         var minX = Int.max
         var minY = Int.max
         var maxX = -1
@@ -323,6 +329,10 @@ final class BallDetector {
                 let x = p % gw
                 let y = p / gw
                 r.area += 1
+                let w = Double(max(1, Int(cur[p]) - threshold))
+                r.sumW += w
+                r.sumWX += w * Double(x)
+                r.sumWY += w * Double(y)
                 r.minX = min(r.minX, x); r.maxX = max(r.maxX, x)
                 r.minY = min(r.minY, y); r.maxY = max(r.maxY, y)
                 if x > 0 { visit(p - 1, id) }
@@ -362,15 +372,20 @@ final class BallDetector {
     }
 
     /// Region → candidate in buffer pixels.
+    /// Center: brightness-weighted centroid of the region's cells (sub-cell, so it moves smoothly
+    /// instead of in whole-cell steps). Diameter: the diameter of a disc with the region's area,
+    /// which changes in much finer steps than the bounding box (fill and aspect still use the box).
     private func candidate(for r: Region) -> BallCandidate {
         let m = measures(r)
         let cellW = Double(roiPx.w) / Double(gw)
         let cellH = Double(roiPx.h) / Double(gh)
-        let cx = Double(roiPx.x) + (Double(r.minX + r.maxX + 1) / 2) * cellW
-        let cy = Double(roiPx.y) + (Double(r.minY + r.maxY + 1) / 2) * cellH
-        let dw = Double(r.maxX - r.minX + 1) * cellW
-        let dh = Double(r.maxY - r.minY + 1) * cellH
-        return BallCandidate(center: Vec2(cx, cy), diameter: (dw + dh) / 2, fill: m.fill, aspect: m.aspect)
+        let mx = r.sumW > 0 ? r.sumWX / r.sumW : Double(r.minX + r.maxX) / 2
+        let my = r.sumW > 0 ? r.sumWY / r.sumW : Double(r.minY + r.maxY) / 2
+        let cx = Double(roiPx.x) + (mx + 0.5) * cellW
+        let cy = Double(roiPx.y) + (my + 0.5) * cellH
+        let areaPx = Double(r.area) * cellW * cellH
+        let diameter = 2 * (areaPx / Double.pi).squareRoot()
+        return BallCandidate(center: Vec2(cx, cy), diameter: diameter, fill: m.fill, aspect: m.aspect)
     }
 
     // MARK: - Whole-frame change

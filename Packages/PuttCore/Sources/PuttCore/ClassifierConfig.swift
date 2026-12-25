@@ -56,6 +56,17 @@ public struct ClassifierConfig: Codable, Equatable, Sendable {
     public var searchRadiusDiameters = 4.0
     /// After a confirmation, wait at least this long before looking for a fresh address.
     public var resetMinimum = 0.8
+    /// v0.6 "no teleporting": a putted ball starts from rest, so its first displaced observation
+    /// must be within max(launchMinStepDiameters, launchSpeedDiametersPerSecond × time since it was
+    /// last seen at the address) of the address (and within searchRadiusDiameters). Stops a bright
+    /// putter feature (alignment stripes, a white sight line) that appears away from the ball at
+    /// contact from starting an attempt. 120 diameters/s is about 5 m/s, faster than any putt.
+    public var launchMinStepDiameters = 1.0
+    public var launchSpeedDiametersPerSecond = 120.0
+    /// v0.6 "must keep moving": a confirmation (or off-target review) also needs the ball to have
+    /// moved this much farther from the address after its first displaced observation, so an
+    /// object that appears displaced and then sits still or comes back never counts.
+    public var confirmTravelDiameters = 0.5
 
     public init() {}
 }
