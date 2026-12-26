@@ -232,7 +232,8 @@ extension CounterViewModel {
                     meta.preview = self.previewRecord
                     let sessionDir = dir ?? (FileManager.default.fileExists(atPath: fallbackDir.path) ? fallbackDir : nil)
                     SessionExporter.export(sessionDir: sessionDir, session: session, meta: meta, decisions: decisions,
-                                           followThroughs: self.followThroughs) { result in
+                                           followThroughs: self.followThroughs,
+                                           shotsCSV: self.shotsCSV()) { result in
                         self.exportInProgress = false
                         switch result {
                         case .success(let url):

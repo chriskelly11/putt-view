@@ -295,6 +295,10 @@ public enum SessionExport {
                     ball armed: kind=raw rows are observations (buffer pixels, capture time); kind=fitted
                     rows are an estimate (per-axis quadratic in time over the moving part). Display and
                     logging only: the follow-through never changes the count.
+    shots.csv       (v0.7) launch speed and start direction per decided putt, ESTIMATES: least-squares
+                    over the first 0.1 s after the ball left the address. speed_mph_ball_scale uses the
+                    session's median ball size; speed_mph_ruler_scale uses the tapped ruler (testing).
+                    Angles on screen, + = right looking along the roll. Comment lines start with #.
 
     Verify on Windows (PowerShell, from the repo):
       powershell -ExecutionPolicy Bypass -File tools\\Verify-PuttSession.ps1 -Path <export.zip or folder>

@@ -12,12 +12,12 @@ enum SessionExporter {
     }
 
     static func export(sessionDir: URL?, session: PuttSession, meta: SessionMeta, decisions: [DecisionRecord],
-                       followThroughs: [FollowThroughRecord] = [],
+                       followThroughs: [FollowThroughRecord] = [], shotsCSV: String? = nil,
                        completion: @escaping (Result<URL, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let url = try build(sessionDir: sessionDir, session: session, meta: meta, decisions: decisions,
-                                    followThroughs: followThroughs)
+                                    followThroughs: followThroughs, shotsCSV: shotsCSV)
                 DispatchQueue.main.async { completion(.success(url)) }
             } catch {
                 DispatchQueue.main.async { completion(.failure(error)) }
@@ -26,7 +26,8 @@ enum SessionExporter {
     }
 
     private static func build(sessionDir: URL?, session: PuttSession, meta: SessionMeta,
-                              decisions: [DecisionRecord], followThroughs: [FollowThroughRecord]) throws -> URL {
+                              decisions: [DecisionRecord], followThroughs: [FollowThroughRecord],
+                              shotsCSV: String?) throws -> URL {
         let fm = FileManager.default
         let stamp: String = {
             let f = DateFormatter()
@@ -64,6 +65,12 @@ enum SessionExporter {
         }).joined(separator: "\n") + "\n"
         try reclass.write(to: staging.appendingPathComponent("reclassifications.csv"), atomically: true, encoding: .utf8)
         inventory["reclassifications.csv"] = Int64(reclass.utf8.count)
+
+        // v0.7 putt table: launch speed and direction estimates (both scales, both angles).
+        if let shots = shotsCSV {
+            try shots.write(to: staging.appendingPathComponent("shots.csv"), atomically: true, encoding: .utf8)
+            inventory["shots.csv"] = Int64(shots.utf8.count)
+        }
 
         let attempts = session.attempts.map(\.record)
         var files = SessionExport.files(meta: meta, clips: stored.map(\.clip), clipFrames: frames,

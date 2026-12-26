@@ -12,6 +12,7 @@ struct CounterView: View {
     @State private var showHistory = false
     @State private var showSetup = false
     @State private var showReview = false
+    @State private var showShots = false
     @State private var confirmEnd = false
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .body) private var barThickness: CGFloat = 64
@@ -124,6 +125,34 @@ struct CounterView: View {
                               y: plan.controlBar.minY - (viewModel.pendingReview == nil ? 70 : 190))
                 }
 
+                // Ruler check (testing): catches the two taps, shows what to tap and the first point.
+                if viewModel.rulerTapStep > 0 {
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture(coordinateSpace: .local) { p in viewModel.rulerTapped(at: p) }
+                    if let a = viewModel.rulerFirstTap, let p = viewModel.viewPoint(fromBuffer: a) {
+                        Circle().stroke(.yellow, lineWidth: 3).frame(width: 22, height: 22)
+                            .position(p).allowsHitTesting(false)
+                    }
+                    VStack(spacing: 8) {
+                        Text(viewModel.rulerTapStep == 1
+                             ? "Ruler check: tap the first mark (e.g. 6 ft)"
+                             : "Now tap the second mark (e.g. 5.5 ft)")
+                            .font(.footnote.weight(.semibold))
+                        Button("Cancel") { viewModel.cancelRuler() }.buttonStyle(.bordered)
+                    }
+                    .padding(12)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .position(x: plan.controlBar.midX, y: plan.controlBar.minY - 70)
+                }
+                if let r = viewModel.ruler, viewModel.rulerTapStep == 0,
+                   let a = viewModel.viewPoint(fromBuffer: r.a), let b = viewModel.viewPoint(fromBuffer: r.b) {
+                    Path { p in p.move(to: a); p.addLine(to: b) }
+                        .stroke(.yellow.opacity(0.7), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
                 if let error = viewModel.cameraError {
                     Text(error)
                         .padding()
@@ -164,6 +193,16 @@ struct CounterView: View {
         }
         .sheet(isPresented: $showSetup) {
             SetupView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $showShots) {
+            ShotTableView(viewModel: viewModel).environmentObject(store)
+        }
+        .alert("Distance between the two marks", isPresented: $viewModel.showRulerLength) {
+            TextField("inches", text: $viewModel.rulerLengthInches).keyboardType(.decimalPad)
+            Button("Save") { viewModel.finishRuler() }
+            Button("Cancel", role: .cancel) { viewModel.cancelRuler() }
+        } message: {
+            Text("In inches. The mat's 6 ft to 5.5 ft marks are 6 inches apart.")
         }
         .sheet(isPresented: $showReview) {
             ReviewView(viewModel: viewModel).environmentObject(store)
@@ -252,8 +291,12 @@ struct CounterView: View {
                     .minimumScaleFactor(0.5)
                 Text("putts").font(.caption2).foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
+            .onTapGesture { showShots = true }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(store.current.putts.count) putts this session")
+            .accessibilityHint("Shows the putt table")
+            .accessibilityAddTraits(.isButton)
 
             Button { viewModel.drawerOpen.toggle() } label: {
                 Image(systemName: viewModel.drawerOpen ? "chevron.up.circle.fill" : "info.circle")
@@ -293,6 +336,7 @@ struct CounterView: View {
 
     private var moreMenu: some View {
         Menu {
+            Button { showShots = true } label: { Label("Putt table", systemImage: "tablecells") }
             Button { showSetup = true } label: { Label("Setup", systemImage: "slider.horizontal.3") }
             Button { viewModel.saveRecent() } label: { Label("Save recent attempt", systemImage: "film") }
             Button { showReview = true } label: { Label("Review attempts", systemImage: "checklist") }
@@ -305,6 +349,7 @@ struct CounterView: View {
             Button { viewModel.exportLog() } label: { Label("Export event log", systemImage: "square.and.arrow.up") }
             Button { viewModel.saveSnapshot() } label: { Label("Save snapshot", systemImage: "camera.viewfinder") }
             Button { viewModel.relearnMat() } label: { Label("Relearn mat", systemImage: "arrow.clockwise") }
+            Button { viewModel.startRuler() } label: { Label("Ruler check (testing)", systemImage: "ruler") }
             if viewModel.learnedAim != nil {
                 Button { viewModel.clearLearnedAim() } label: { Label("Clear learned aim", systemImage: "scope") }
             }

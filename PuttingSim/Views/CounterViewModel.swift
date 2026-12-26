@@ -104,6 +104,29 @@ final class CounterViewModel: ObservableObject {
     @Published private(set) var pendingReview: AttemptRecord?
     /// Follow-throughs this session, for the export (memory only, capped).
     private(set) var followThroughs: [FollowThroughRecord] = []
+
+    // MARK: v0.7 putt table (estimates, not validated)
+
+    /// Session pixel scale from the ball at rest (median of every settled address).
+    @Published private(set) var ballScale = BallScale()
+    /// Launch speed and direction of each decided putt this session.
+    @Published private(set) var shots: [ShotRow] = []
+    /// Testing only: two tapped points of known distance (e.g. the mat's 6 ft and 5.5 ft marks).
+    @Published private(set) var ruler: RulerCalibration?
+    /// Ruler tapping: 0 = off, 1 = waiting for the first tap, 2 = waiting for the second.
+    @Published private(set) var rulerTapStep = 0
+    @Published private(set) var rulerFirstTap: Vec2?
+    @Published var showRulerLength = false
+    @Published var rulerLengthInches = "6"
+    private var rulerSecondTap: Vec2?
+    private var lowFPSWarned = false
+
+    struct ShotRow: Identifiable, Equatable {
+        var metrics: ShotMetrics
+        /// Signed degrees from the aim set when the putt was hit (screen, + = right). Nil if aim was "any".
+        var degreesVsAim: Double?
+        var id: Int { metrics.attemptID }
+    }
     /// Largest square corner difference between the pure mapping and the preview layer.
     private(set) var crossCheckDiff: Double?
     @Published var mode: CountingMode = CountingMode(rawValue: UserDefaults.standard.string(forKey: "countingMode") ?? "") ?? .classifier {
@@ -418,6 +441,97 @@ final class CounterViewModel: ObservableObject {
         return d == 0 ? "straight along \(reference)" : "\(d)° \(degrees > 0 ? "right" : "left") of \(reference)"
     }
 
+    // MARK: - Putt table and ruler check (v0.7)
+
+    /// Ball-scale mm per buffer pixel; nil until a ball has settled this session.
+    var mmPerPixel: Double? { ballScale.mmPerPixel }
+
+    /// Signed degrees of a putt from the ruler line (screen, + = right looking along the roll).
+    func degreesVsRuler(_ m: ShotMetrics) -> Double? {
+        guard let rd = ruler?.direction, let rv = viewDirection(fromBuffer: rd),
+              let lv = viewDirection(fromBuffer: m.direction) else { return nil }
+        return ShotMetrics.degrees(lv, fromLine: rv)
+    }
+
+    /// True when the attempt counted and has not been removed since.
+    func isCounted(_ id: Int) -> Bool {
+        guard let entries = store?.current.ledger.entries else { return false }
+        let added = entries.contains { ($0.kind == .auto || $0.kind == .manualAdd) && $0.attemptID == id }
+        let removed = entries.contains { $0.kind == .manualRemove && $0.attemptID == id }
+        return added && !removed
+    }
+
+    /// "Not a putt" from the table: removes the count through the correction log.
+    func removeFromTable(_ id: Int) {
+        guard isCounted(id) else { return }
+        removeManual(reason: "Putt table: not a putt", attemptID: id)
+        showToast("Putt #\(id) removed")
+    }
+
+    func startRuler() {
+        drawerOpen = false
+        rulerFirstTap = nil
+        rulerSecondTap = nil
+        rulerTapStep = 1
+    }
+
+    func cancelRuler() {
+        rulerTapStep = 0
+        rulerFirstTap = nil
+        rulerSecondTap = nil
+        showRulerLength = false
+    }
+
+    func rulerTapped(at p: CGPoint) {
+        guard rulerTapStep > 0, let b = bufferPoint(fromView: p) else { return }
+        if rulerTapStep == 1 {
+            rulerFirstTap = b
+            rulerTapStep = 2
+        } else {
+            rulerSecondTap = b
+            rulerTapStep = 0
+            showRulerLength = true
+        }
+    }
+
+    func finishRuler() {
+        defer { rulerFirstTap = nil; rulerSecondTap = nil; showRulerLength = false }
+        let inches = Double(rulerLengthInches.replacingOccurrences(of: ",", with: ".")) ?? 0
+        guard let a = rulerFirstTap, let b = rulerSecondTap, inches > 0 else {
+            showToast("Ruler not saved")
+            return
+        }
+        let r = RulerCalibration(a: a, b: b, lengthMM: inches * Golf.mmPerInch)
+        guard r.isValid else { showToast("Taps too close: ruler not saved"); return }
+        ruler = r
+        if let k = ballScale.mmPerPixel, let pct = r.percentDifference(ballMMPerPixel: k) {
+            showToast(String(format: "Ruler %.0f px = %g in. Ball scale is %.1f%% %@.", r.pixels, inches, abs(pct),
+                             pct >= 0 ? "larger" : "smaller"))
+        } else {
+            showToast(String(format: "Ruler %.0f px = %g in. Set a ball down to compare.", r.pixels, inches))
+        }
+    }
+
+    /// shots.csv for the export: one row per measured putt, with both scales and both angles.
+    func shotsCSV() -> String {
+        let k = ballScale.mmPerPixel
+        var lines = [ShotMetrics.csvHeader]
+        for s in shots {
+            lines.append(s.metrics.csvRow(ballMMPerPixel: k, ruler: ruler, degreesVsAim: s.degreesVsAim,
+                                          degreesVsRuler: degreesVsRuler(s.metrics)))
+        }
+        var notes = ["# estimates, not validated; speed over the first 0.1 s after the ball left the address",
+                     "# angles on screen, + = right looking along the roll"]
+        if let r = ruler {
+            notes.append(String(format: "# ruler: (%.1f,%.1f)-(%.1f,%.1f) px = %.1f mm (%.2f mm/px)",
+                                r.a.x, r.a.y, r.b.x, r.b.y, r.lengthMM, r.mmPerPixel ?? 0))
+        }
+        if let d = ballScale.medianDiameterPx {
+            notes.append(String(format: "# ball scale: median %.2f px from %d settled addresses", d, ballScale.samples.count))
+        }
+        return (lines + notes).joined(separator: "\n") + "\n"
+    }
+
     // MARK: - Controls
 
     func relearnMat() { camera.relearnMat() }
@@ -473,6 +587,11 @@ final class CounterViewModel: ObservableObject {
         anyAimLaunches = []
         aimSuggestion = nil
         suggestionDismissed = false
+        shots = []
+        ballScale.reset()
+        ruler = nil
+        cancelRuler()
+        lowFPSWarned = false
         needsReviewCount = 0
         lastNeedsReviewID = nil
         autoCountsThisRun = 0
@@ -517,6 +636,12 @@ final class CounterViewModel: ObservableObject {
     private func update(_ s: DetectorStats) {
         let firstBuffer = stats.bufferSize.x == 0 && s.bufferSize.x > 0
         stats = s
+        let rates = s.diagnostics.rates
+        if rates.deliveredShort, !lowFPSWarned {
+            lowFPSWarned = true
+            showToast(String(format: "Camera at %.0f fps, not %.0f. Add light over the mat, or set exposure to Auto.",
+                             rates.delivered, rates.requested))
+        }
         if let p = s.diagnostics.exposurePlan {
             if p.lowLight, !lowLightWarned {
                 lowLightWarned = true
@@ -558,7 +683,8 @@ final class CounterViewModel: ObservableObject {
         path.apply(out.events, at: out.time)
         for e in out.events {
             switch e {
-            case .ready:
+            case .ready(let address):
+                ballScale.add(diameterPx: address.diameter)
                 resultCard = nil
                 cardAttempt = nil
                 if out.mode == .classifier {
@@ -598,6 +724,13 @@ final class CounterViewModel: ObservableObject {
             case .followThroughEnded(let f):
                 followThroughs.append(f)
                 if followThroughs.count > 300 { followThroughs.removeFirst(followThroughs.count - 300) }
+                if f.outcome != .rejected, let m = ShotMetrics.measure(f) {
+                    let lv = viewDirection(fromBuffer: m.direction)
+                    let vsAim: Double? = (aimViewVector != nil && lv != nil)
+                        ? Aim.signedDegrees(from: aimViewVector!, to: lv!) : nil
+                    shots.append(ShotRow(metrics: m, degreesVsAim: vsAim))
+                    if shots.count > 500 { shots.removeFirst(shots.count - 500) }
+                }
                 if let a = cardAttempt, a.id == f.attemptID { resultCard = card(for: a, followThrough: f) }
             }
         }
@@ -641,7 +774,9 @@ final class CounterViewModel: ObservableObject {
         } else {
             parts.append(String(format: "tracked %.0f px so far", a.pathDiameters * d))
         }
-        parts.append("speed: not calibrated")
+        if let f, let m = ShotMetrics.measure(f), let k = ballScale.mmPerPixel {
+            parts.append(String(format: "≈ %.1f mph (est.)", m.speedMPH(mmPerPixel: k)))
+        }
         return parts.joined(separator: " · ")
     }
 
