@@ -16,6 +16,7 @@ Read this first on resume, then only the relevant ticket in `docs/Putting-v0.3-C
 | C++ replay audit | `docs/REPLAY-AUDIT.md` (2026-12-23): what `replay/` does today (coordinate math only), what is missing for offline detection experiments. No code changed |
 | v0.5 Pass A camera foundation | branch `feature/v0.5-camera-foundation` (from the audit commit `7f14fca`, not merged); see "v0.5 Pass A" below |
 | v0.6 counting fixes | same branch, commit `25c100b`, app version 0.6.0 (4); see "v0.6 counting fixes" below |
+| v0.7 putt table | same branch, commit `7e7991d`, app version 0.7.0 (5); see "v0.7 putt table" below |
 
 ## Checkpoint A: count bug fix + camera-first overlay
 
@@ -251,5 +252,30 @@ Device iPhone18,2, 233.5 fps delivered, **exposure auto 1/246 s (not locked at 1
 | Sideways wobble while rolling | 2.19 px median (v0.5 session 2.22 px): the precise centre did not reduce wobble on the moving ball in logged data; the drawn line looks straighter mainly from smoothing. Likely cause: motion blur at 1/246 s (~18 px smear per frame). Direction error from this wobble is ~0.3°. |
 | Frame rate | Clips 158–160 ran at ~137 fps (546 frames per 4 s); the rest ~240. Cause unknown. |
 
+## v0.7 putt table (branch `feature/v0.5-camera-foundation`, version 0.7.0 (5))
+
+Goal: show launch speed and start direction per putt, and make them checkable. All values are ESTIMATES until compared with the mat ruler and Mevo+.
+
+**What changed**
+- `ShotMetrics` (PuttCore): least-squares velocity over the first 0.1 s of each decided putt's follow-through → speed (px/s) and direction; roll seen (address → last observation).
+- `BallScale`: session median of settled address diameters (per-putt sizes swung 49–93 px in the 2026-12-25 session, ±17% on speed). Production scale; needs no mat.
+- `RulerCalibration` (testing only, More → Ruler check): two tapped marks plus a typed length (mat 6 ft → 5.5 ft = 6 in). An independent scale to check the ball scale against, and a reference line for direction. Not required for normal use.
+- Putt table (tap the count, or More → Putt table): #, speed (mph), start direction vs aim (R/L, looking toward the hole; "–" if aim is any), roll seen, result; session average ± SD; swipe "Not a putt" corrects through the ledger. No time column (kept in the export).
+- Export: `shots.csv` with both scales and the angle vs aim and vs the ruler line.
+- Toast when the camera delivers under 90% of the requested fps (seen: 135 fps at 1/1000 in dim light).
+- Result card shows the speed estimate.
+
+**Evidence**
+| Kind | Result |
+| --- | --- |
+| Offline (2026-12-25 data, Python) | Pixel speed spread 5% across 26 putts; with one fixed ball size the median is 2.54 m/s (5.7 mph). Matches what `BallScale` will do. |
+| CI | Run 51884388182 (pending at time of writing). New `ShotMetricsTests` (synthetic): clean and 2-px-noise tracks, too few points, unit conversions, median scale, ruler maths, tap-order-independent angle, classifier end-to-end speed at 120/240 fps, CSV columns. |
+| Physical | **Pending**: TEST-PROTOCOL Block 7 (ruler check, about 20 putts, 5 hand rolls along a line, Mevo+). |
+
+**Known limits**
+- Speed is measured over the skid phase (first 0.1 s); it is not a rolling speed, and roll distance is not estimated yet.
+- Angle sign convention (+ = right looking along the roll) is unverified on device; the hand rolls along a mat line check it.
+- Aim set by tapping/learned is only as good as the user's aim; the ruler line is the reference for testing.
+
 ## Next ticket
-Chris runs TEST-PROTOCOL "Block 6: v0.6 putter check" on 0.6.0 (4) with REC on: 10 putts with the usual putter, 10 with another putter, 10 fake moves. Pass: 20/20 real putts counted, 0/10 fake moves counted, straight path line. Then step 2 of the goal ladder: real ball speed and start direction (ball as the ruler, tape-measure check).
+Chris runs TEST-PROTOCOL "Block 7" on 0.7.0 (5): lamp for 240 fps at 1/1000, ruler check, about 20 putts with Mevo+, 5 hand rolls along a mat line. Claude then reports ball-scale vs ruler error, speed vs Mevo+, and direction error vs 0°. If those are close: roll-distance estimate (skid + roll model, green speed from Stimp or a 3-putt calibration).

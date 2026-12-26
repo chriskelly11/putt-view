@@ -145,9 +145,10 @@ public struct SpeedSummary: Equatable, Sendable {
 
     public init?(_ values: [Double]) {
         guard !values.isEmpty else { return nil }
+        let m = values.reduce(0, +) / Double(values.count)
+        let v = values.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(max(1, values.count - 1))
         count = values.count
-        mean = values.reduce(0, +) / Double(values.count)
-        let v = values.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(max(1, values.count - 1))
+        mean = m
         standardDeviation = values.count > 1 ? v.squareRoot() : 0
     }
 }

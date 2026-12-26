@@ -1,4 +1,4 @@
-# Phone test protocol (v0.3, camera check added in v0.5, putter check in v0.6)
+# Phone test protocol (v0.3, camera check added in v0.5, putter check in v0.6, speed check in v0.7)
 
 How to collect test data Claude can actually analyse. Each block below is a separate session with one export, so every result maps to a known test. Build and install steps are in `README.md`.
 
@@ -90,6 +90,17 @@ Build 0.6.0 (4) (check it in iPhone Settings → General → iPhone Storage → 
 3. 10 fake moves, then let the ball sit: set the putter head over the back of the ball and hold it there 2 s; waggle behind the ball; nudge the ball an inch with the putter; pick the ball up and put it back; step onto the mat in view. Target: 0 counts.
 4. Note any miss or extra count with the putt number shown on screen.
 5. Export and send only: frames.csv, events.csv, attempts.csv, decisions.csv, tracks.csv, manifest.json. Videos only if asked.
+
+## Block 7: v0.7 speed and direction check (about 30 minutes)
+
+Build 0.7.0 (5). Put a lamp over the mat so the top bar shows about 240 fps at 1/1000 (if it stays near 135 fps, use Auto exposure instead). REC on.
+1. ••• → **New session**. Set an aim pointing at the hole (aim button, or "Use it" on the suggestion).
+2. ••• → **Ruler check (testing)**: tap the mat's 6 ft long tick, then the 5.5 ft long tick, enter 6, Save. Note the toast ("ball scale is X% larger/smaller").
+3. Mevo (if used): set up behind the ball per its manual, out of the camera view.
+4. Hit about 20 putts from 6 ft. If the Mevo misses one, note its number.
+5. Roll 5 balls by hand straight along one of the mat's long lines (true direction 0°).
+6. Tap the putt count to open the table: check each row has a speed and a direction. Swipe "Not a putt" on any wrong count.
+7. ••• → End & export. Send attempts.csv, events.csv, decisions.csv, tracks.csv, shots.csv, manifest.json, plus a screenshot of the Mevo shot list.
 
 ## Getting the data to the PC
 
