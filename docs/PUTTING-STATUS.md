@@ -236,5 +236,20 @@ Build and test commands: `replay/README.md`.
 ## Build, install, test
 Steps for building, sideloading with Sideloadly and the phone test checklist are in `README.md`. Update them whenever the branch, workflow or checklist changes.
 
+## Field session 2026-12-25 on 0.6.0 (4) (offline analysis, data not in Git)
+
+Device iPhone18,2, 233.5 fps delivered, **exposure auto 1/246 s (not locked at 1/1000)**, ISO 2160, aim "any", REC on. Attempts 117–164: 27 auto counts + 1 manual add (153, needsReview). Chris's notes on which attempts were real putts, the second putter and the fake moves are not yet matched to attempt IDs.
+
+| Check | Result (observations unless marked estimate) |
+| --- | --- |
+| Full roll logged | Yes: frames.csv now has a median 22 ball points over ~120 ms after onset per counted putt (v0.5: 5–7). |
+| trackSwitched | 14 switches in 11 attempts; 3 of them counted (137, 148, 160). Needs video or notes to confirm they followed the ball. |
+| Pixel speed | Median 4,385 px/s, spread 5% across 26 putts: the putts themselves were consistent. |
+| Ball size (the ruler) | Address diameter varies 49–93 px between putts (track-median 48–85 px) with the same camera; speed per putt scaled by its own ball size correlates −0.93 with that size. **Per-putt ball-as-ruler adds ~17% spread; use one session-level size.** |
+| Speed (estimate, unvalidated) | 2.54 m/s median with one fixed size (73.7 px). Needs the tape check. |
+| Start direction (estimate) | Median −1.0°, SD 2.6°, measured against the camera's up axis, not an aim (aim was "any"). Sign not yet verified. |
+| Sideways wobble while rolling | 2.19 px median (v0.5 session 2.22 px): the precise centre did not reduce wobble on the moving ball in logged data; the drawn line looks straighter mainly from smoothing. Likely cause: motion blur at 1/246 s (~18 px smear per frame). Direction error from this wobble is ~0.3°. |
+| Frame rate | Clips 158–160 ran at ~137 fps (546 frames per 4 s); the rest ~240. Cause unknown. |
+
 ## Next ticket
 Chris runs TEST-PROTOCOL "Block 6: v0.6 putter check" on 0.6.0 (4) with REC on: 10 putts with the usual putter, 10 with another putter, 10 fake moves. Pass: 20/20 real putts counted, 0/10 fake moves counted, straight path line. Then step 2 of the goal ladder: real ball speed and start direction (ball as the ruler, tape-measure check).
