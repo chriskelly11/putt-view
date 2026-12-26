@@ -16,7 +16,7 @@ Read this first on resume, then only the relevant ticket in `docs/Putting-v0.3-C
 | C++ replay audit | `docs/REPLAY-AUDIT.md` (2026-12-23): what `replay/` does today (coordinate math only), what is missing for offline detection experiments. No code changed |
 | v0.5 Pass A camera foundation | branch `feature/v0.5-camera-foundation` (from the audit commit `7f14fca`, not merged); see "v0.5 Pass A" below |
 | v0.6 counting fixes | same branch, commit `25c100b`, app version 0.6.0 (4); see "v0.6 counting fixes" below |
-| v0.7 putt table | same branch, commit `7e7991d`, app version 0.7.0 (5); see "v0.7 putt table" below |
+| v0.7 putt table | same branch, commit `35af285`, app version 0.7.0 (5); see "v0.7 putt table" below |
 
 ## Checkpoint A: count bug fix + camera-first overlay
 
@@ -269,7 +269,7 @@ Goal: show launch speed and start direction per putt, and make them checkable. A
 | Kind | Result |
 | --- | --- |
 | Offline (2026-12-25 data, Python) | Pixel speed spread 5% across 26 putts; with one fixed ball size the median is 2.54 m/s (5.7 mph). Matches what `BallScale` will do. |
-| CI | Run 51884388182 (pending at time of writing). New `ShotMetricsTests` (synthetic): clean and 2-px-noise tracks, too few points, unit conversions, median scale, ruler maths, tap-order-independent angle, classifier end-to-end speed at 120/240 fps, CSV columns. |
+| CI | Run 51885615966 on `35af285`: 115 tests, 0 failures (105 earlier tests unchanged); iPhone build green. (Run 51884388182 failed to compile one initializer, fixed.) New `ShotMetricsTests` (synthetic): clean and 2-px-noise tracks, too few points, unit conversions, median scale, ruler maths, tap-order-independent angle, classifier end-to-end speed at 120/240 fps, CSV columns. |
 | Physical | **Pending**: TEST-PROTOCOL Block 7 (ruler check, about 20 putts, 5 hand rolls along a line, Mevo+). |
 
 **Known limits**
